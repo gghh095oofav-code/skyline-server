@@ -1,6 +1,128 @@
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-const server = http.createServer((req, res) => { res.end('Skyline server running'); });
+
+// ---- APK download hosting ------------------------------------------------
+// The build sits next to this file in the repo as skyline-spike.apk and is
+// streamed from disk, so what the page advertises is always what we serve.
+const APK_FILE = 'skyline-spike.apk';
+const APK_PATH = path.join(__dirname, APK_FILE);
+let apkCache = { mtimeMs: 0 };
+
+function apkInfo() {
+  let st;
+  try {
+    st = fs.statSync(APK_PATH);
+  } catch (e) {
+    return null;
+  }
+  if (!st.isFile()) return null;
+  if (apkCache.mtimeMs !== st.mtimeMs) {
+    apkCache = {
+      mtimeMs: st.mtimeMs,
+      size: st.size,
+      md5: crypto.createHash('md5').update(fs.readFileSync(APK_PATH)).digest('hex'),
+    };
+  }
+  return apkCache;
+}
+
+function downloadPage(info) {
+  const size = info ? (info.size / 1048576).toFixed(1) + ' MB' : 'not published yet';
+  const md5 = info ? info.md5 : '—';
+  const updated = info ? new Date(info.mtimeMs).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '—';
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skyline Spike — download</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+    background:radial-gradient(circle at 50% 20%, #17304a 0%, #0b1220 70%); color:#fff;
+    font-family:system-ui,-apple-system,'Segoe UI',sans-serif; }
+  main { width:min(460px,92vw); padding:26px; border-radius:14px; background:#0b1220dd;
+    border:1px solid #ffffff2e; }
+  h1 { margin:0 0 8px; font-size:26px; font-style:italic; text-transform:uppercase; letter-spacing:.02em; }
+  p { margin:0 0 16px; color:#9fb0c6; font-size:14px; line-height:1.5; }
+  a.dl { display:block; text-align:center; text-decoration:none; font-weight:700; font-size:15px;
+    letter-spacing:.04em; text-transform:uppercase; padding:15px; border-radius:10px;
+    background:#19b8a8; color:#04211e; }
+  a.dl[aria-disabled="true"] { background:#16233a; color:#9fb0c6; pointer-events:none; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:7px 14px; margin:18px 0 0; font-size:12px; }
+  dt { color:#9fb0c6; text-transform:uppercase; letter-spacing:.1em; }
+  dd { margin:0; font-family:ui-monospace,SFMono-Regular,monospace; word-break:break-all; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Skyline Spike</h1>
+  <p>Android build. Install it, then use <b>Play online</b> in the game menu to join a room.</p>
+  <a class="dl" href="/skyline-spike.apk"${info ? '' : ' aria-disabled="true"'}>Download APK</a>
+  <dl>
+    <dt>Size</dt><dd>${size}</dd>
+    <dt>MD5</dt><dd>${md5}</dd>
+    <dt>Updated</dt><dd>${updated}</dd>
+    <dt>Server</dt><dd>wss://volley-mp.onrender.com</dd>
+  </dl>
+</main>
+</body>
+</html>`;
+}
+
+const server = http.createServer((req, res) => {
+  const url = (req.url || '/').split('?')[0];
+
+  if (url === '/skyline-spike.apk' || url === '/download' || url === '/download/apk' || url === '/app.apk') {
+    const info = apkInfo();
+    if (!info) {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('APK not published yet');
+      return;
+    }
+    res.writeHead(200, {
+      'content-type': 'application/vnd.android.package-archive',
+      'content-length': info.size,
+      'content-disposition': 'attachment; filename="skyline-spike.apk"',
+      'cache-control': 'no-cache',
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    fs.createReadStream(APK_PATH).pipe(res);
+    return;
+  }
+
+  if (url === '/' || url === '/index.html') {
+    const html = downloadPage(apkInfo());
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'content-length': Buffer.byteLength(html),
+      'cache-control': 'no-cache',
+    });
+    res.end(html);
+    return;
+  }
+
+  if (url === '/health') {
+    const info = apkInfo();
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      status: 'ok',
+      rooms: Object.keys(rooms).length,
+      apk: info ? { file: APK_FILE, size: info.size, md5: info.md5 } : null,
+    }));
+    return;
+  }
+
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('Skyline server running');
+});
+
 const wss = new WebSocketServer({ server });
 const rooms = {};
 const TICK = 1000 / 30;
