@@ -30,7 +30,7 @@ function apkInfo() {
 }
 
 function downloadPage(info) {
-  const size = info ? (info.size / 1048576).toFixed(1) + ' MB' : 'not published yet';
+  const size = info ? info.size.toLocaleString('en-US') + ' bytes' : 'not published yet';
   const md5 = info ? info.md5 : '—';
   const updated = info ? new Date(info.mtimeMs).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '—';
   return `<!doctype html>
