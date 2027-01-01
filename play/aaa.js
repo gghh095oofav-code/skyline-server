@@ -413,6 +413,92 @@
     } catch (e) { console.warn('apron: ' + e.message); }
   })();
 
+  /* ================= v18: a full house - instanced spectators in every block */
+  (function crowd() {
+    try {
+      const seatMeshes = [];
+      scene.traverse(function (o) {
+        if (o.isInstancedMesh && o.count > 60 && o.geometry && o.geometry.attributes && o.geometry.attributes.color) seatMeshes.push(o);
+      });
+      if (!seatMeshes.length) { console.warn('crowd: no seat meshes'); return; }
+      let total = 0; seatMeshes.forEach(function (m) { total += m.count; });
+      /* sprite sheet: four different spectators, drawn once */
+      const SW = 128, SH = 192, cols = 4;
+      const sc = cv(SW * cols, SH), sg = sc.getContext('2d');
+      const R = seeded(4242);
+      for (let v = 0; v < cols; v++) {
+        const x = v * SW + SW / 2;
+        const skin = ['#d9a882', '#c08a63', '#e8c3a0', '#9c6a4a'][v];
+        const shirt = ['#c8ccd2', '#3c5f86', '#8e3b3b', '#2f6b5a'][v];
+        sg.fillStyle = shirt;
+        sg.beginPath(); sg.moveTo(x - 34, SH - 6); sg.quadraticCurveTo(x - 36, 96, x - 20, 84);
+        sg.lineTo(x + 20, 84); sg.quadraticCurveTo(x + 36, 96, x + 34, SH - 6); sg.closePath(); sg.fill();
+        sg.fillStyle = skin;
+        sg.beginPath(); sg.arc(x, 64, 22, 0, 6.2832); sg.fill();
+        sg.fillStyle = 'rgba(0,0,0,.35)';
+        sg.beginPath(); sg.arc(x, 52, 23, Math.PI * 1.05, Math.PI * 1.95); sg.fill();
+        sg.fillStyle = 'rgba(255,255,255,.10)';
+        sg.fillRect(x - 34, SH - 40, 68, 6);
+      }
+      const sprite = texFrom(sc, { aniso: 4 });
+      const geo = new T.PlaneGeometry(0.58, 0.62);
+      geo.translate(0, 0.30, 0);
+      const uT = { value: 0 };
+      const mat = new T.MeshBasicMaterial({ map: sprite, transparent: true, alphaTest: 0.42, side: T.DoubleSide, toneMapped: false, depthWrite: true });
+      mat.onBeforeCompile = function (sh) {
+        sh.uniforms.uT = uT;
+        sh.vertexShader = 'attribute float aPhase;uniform float uT;\n' + sh.vertexShader.replace('#include <begin_vertex>',
+          '#include <begin_vertex>\ntransformed.y += sin(uT*1.7+aPhase)*0.014;transformed.x += sin(uT*0.9+aPhase*1.7)*0.008;');
+      };
+      const budget = 6000;
+      const pick = [];
+      const mtx = new T.Matrix4(), wm = new T.Matrix4(), pos = new T.Vector3(), quat = new T.Quaternion(), scl = new T.Vector3();
+      const want = Math.min(1, budget / total);
+      seatMeshes.forEach(function (m) {
+        for (let i = 0; i < m.count; i++) {
+          if (R() > want * 0.95) continue;
+          m.getMatrixAt(i, mtx); wm.multiplyMatrices(m.matrixWorld, mtx); wm.decompose(pos, quat, scl);
+          if (pos.y > 6.3 || pos.y < 0.4 || Math.abs(pos.x) > 42 || Math.abs(pos.z) > 42) continue;
+          const reps = R() < 0.75 ? 3 : 2;
+          for (let k = 0; k < reps; k++) {
+            pick.push([pos.x + (R() - 0.5) * 0.34, pos.y + 0.28 + (R() - 0.5) * 0.06, pos.z + (R() - 0.5) * 0.34, quat.y, quat.w]);
+          }
+        }
+      });
+      const n = pick.length;
+      if (!n) { console.warn('crowd: empty'); return; }
+      const im = new T.InstancedMesh(geo, mat, n);
+      const phase = new Float32Array(n), col = new T.Color();
+      const d = new T.Object3D();
+      for (let i = 0; i < n; i++) {
+        const q = pick[i];
+        d.position.set(q[0], q[1], q[2]);
+        d.quaternion.set(0, q[3], 0, q[4]);
+        d.rotateY(Math.PI);
+        d.scale.setScalar(0.92 + R() * 0.2);
+        d.updateMatrix(); im.setMatrixAt(i, d.matrix);
+        phase[i] = R() * 6.2832;
+        const pal = [[0.80, 0.80, 0.84], [0.34, 0.40, 0.52], [0.62, 0.26, 0.26], [0.26, 0.44, 0.40], [0.52, 0.48, 0.42], [0.88, 0.86, 0.80]];
+        const cc = pal[(R() * pal.length) | 0];
+        const kk = 1.0 + R() * 0.35;
+        col.setRGB(cc[0] * kk, cc[1] * kk, cc[2] * kk);
+        im.setColorAt(i, col);
+      }
+      geo.setAttribute('aPhase', new T.InstancedBufferAttribute(phase, 1));
+      im.frustumCulled = false;
+      im.layers.enable(1);
+      scene.add(im);
+      window.__crowdCount = n;
+      const rf2 = window.renderFrame;
+      let t0 = performance.now();
+      window.renderFrame = function () {
+        uT.value = (performance.now() - t0) / 1000;
+        return rf2.apply(this, arguments);
+      };
+      console.log('crowd: ' + n + ' spectators in ' + seatMeshes.length + ' blocks');
+    } catch (e) { console.warn('crowd: ' + e.message); }
+  })();
+
   /* ====================================================== BALL FLIGHT */
   const squash = { v: 0 };
   let prevY = 0, prevVy = 0, wasDown = false;
