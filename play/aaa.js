@@ -198,7 +198,7 @@
   } catch (e) { /* ignore */ }
 
   /* ====================================================== PARTICLES */
-  const PMAX = 300;
+  const PMAX = 460;
   const pGeo = new T3.BufferGeometry();
   const pPos = new Float32Array(PMAX * 3), pVel = new Float32Array(PMAX * 3);
   const pLife = new Float32Array(PMAX), pAge = new Float32Array(PMAX);
@@ -269,13 +269,13 @@
     Snd.floor = function (s) {
       f0.apply(Snd, arguments);
       const k = Math.max(0.4, Math.min(1, s || 0.7));
-      spawn(p.x, 0.02, p.z, Math.round(10 + 14 * k), { spread: 0.75 + k, up: 0.9 + k, size: 0.055, life: 0.6, out: 1.5 });
+      spawn(p.x, 0.02, p.z, Math.round(16 + 22 * k), { spread: 0.75 + k, up: 0.9 + k, size: 0.058, life: 0.65, out: 1.5 });
     };
     const h0 = Snd.hit;
     Snd.hit = function (s) {
       h0.apply(Snd, arguments);
       if (last && (last.lastKind === 'SPIKE' || last.lastKind === 'SERVE' || last.lastKind === 'BLOCK')) {
-        spawn(p.x, Math.max(0.4, p.y), p.z, 22, { spread: 0.5, up: 1.6, size: 0.045, life: 0.45, out: 2.2, color: [1, 0.96, 0.82] });
+        spawn(p.x, Math.max(0.4, p.y), p.z, 42, { spread: 0.55, up: 1.8, size: 0.048, life: 0.5, out: 2.6, color: [1, 0.96, 0.82] });
       }
     };
     const st0 = Snd.step;
@@ -287,14 +287,94 @@
     const p0 = Snd.pass;
     Snd.pass = function () {
       p0.apply(Snd, arguments);
-      spawn(p.x, Math.max(0.5, p.y), p.z, 8, { spread: 0.3, up: 0.5, size: 0.035, life: 0.4, out: 1.2 });
+      spawn(p.x, Math.max(0.5, p.y), p.z, 12, { spread: 0.3, up: 0.5, size: 0.035, life: 0.4, out: 1.2 });
     };
   }
+
+
+  /* ================= v17.1 COURT DETAIL: paint wear, net cords, metal posts */
+  (function courtDetail() {
+    try {
+      const FW = 19, FL = 31, W = 1024, H = 1706;
+      const c = cv(W, H), x = c.getContext('2d');
+      const sx = W / FW, sz = H / FL, px = v => (v + FW / 2) * sx, pz = v => (v + FL / 2) * sz;
+      const R = seeded(515);
+      const lines = [];
+      for (const z of [-9, -3, 0, 3, 9]) lines.push([[-4.5, z], [4.5, z]]);
+      for (const xx of [-4.5, 4.5]) lines.push([[xx, -9], [xx, 9]]);
+      for (const seg of lines) {
+        const horizontal = seg[0][1] === seg[1][1];
+        for (let i = 0; i < 120; i++) {
+          const t = R();
+          const wx = seg[0][0] + (seg[1][0] - seg[0][0]) * t, wz = seg[0][1] + (seg[1][1] - seg[0][1]) * t;
+          const off = (R() - 0.5) * 0.1;
+          const cx = px(wx + (horizontal ? 0 : off)), cy = pz(wz + (horizontal ? off : 0));
+          x.fillStyle = 'rgba(150,96,46,' + (0.07 + R() * 0.2).toFixed(2) + ')';
+          x.fillRect(cx - (1 + R() * 4) / 2, cy - (1 + R() * 2.5) / 2, 1 + R() * 4, 1 + R() * 2.5);
+        }
+      }
+      for (let i = 0; i < 150; i++) {
+        const cx = R() * W, cy = pz(-9 + R() * 18);
+        x.strokeStyle = 'rgba(58,36,18,' + (0.03 + R() * 0.06).toFixed(2) + ')';
+        x.lineWidth = 0.8 + R() * 2.2;
+        x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx + (R() - 0.5) * 46, cy + (R() - 0.5) * 16); x.stroke();
+      }
+      const ovTex = texFrom(c, { aniso: 8 });
+      const ov = new T3.Mesh(floor.geometry, new T3.MeshBasicMaterial({ map: ovTex, transparent: true, depthWrite: false, opacity: 0.7 }));
+      ov.rotation.x = -PI / 2; ov.position.y = 0.0035; ov.renderOrder = 1; scene.add(ov);
+    } catch (e) { console.warn('court detail: ' + e.message); }
+
+    try {
+      /* thinner, cleaner cords */
+      const W = 2048, H = 224, c = cv(W, H), g = c.getContext('2d');
+      g.clearRect(0, 0, W, H);
+      g.lineCap = 'round';
+      for (let xx = 0; xx <= W; xx += 21.3) {
+        g.strokeStyle = 'rgba(232,230,222,.92)'; g.lineWidth = 1.7;
+        g.beginPath(); g.moveTo(xx, 0); g.lineTo(xx, H); g.stroke();
+      }
+      for (let yy = 0; yy <= H; yy += 21.3) {
+        g.strokeStyle = 'rgba(232,230,222,.92)'; g.lineWidth = 1.7;
+        g.beginPath(); g.moveTo(0, yy); g.lineTo(W, yy); g.stroke();
+      }
+      g.fillStyle = '#f6f5f0'; g.fillRect(0, 0, W, 26); g.fillRect(0, H - 12, W, 12);
+      const cords = texFrom(c, { aniso: 8 });
+      if (net && net.material) { net.material.map = cords; net.material.needsUpdate = true; }
+      if (net && net.customDepthMaterial) { net.customDepthMaterial.map = cords; net.customDepthMaterial.needsUpdate = true; }
+    } catch (e) { console.warn('net cords: ' + e.message); }
+
+    try {
+      /* steel posts instead of flat navy sticks */
+      const steel = new T3.MeshStandardMaterial({ color: new T3.Color(0x9aa3ad), metalness: 0.85, roughness: 0.34, envMapIntensity: 0.9 });
+      netGroup.traverse(function (o) {
+        if (o.isMesh && o.geometry && o.geometry.type === 'CylinderGeometry' && o.geometry.parameters.height > 2) {
+          o.material = steel; o.castShadow = true;
+        }
+      });
+    } catch (e) { console.warn('posts: ' + e.message); }
+  })();
 
   /* ====================================================== BALL FLIGHT */
   const squash = { v: 0 };
   let prevY = 0, prevVy = 0, wasDown = false;
+  let sweatT = 0, trailT = 0;
   function ballPolish(dt) {
+    /* faint air trail behind a hard-hit ball */
+    trailT += dt;
+    const spd = v.length();
+    if (spd > 11 && trailT > 0.03) {
+      trailT = 0;
+      spawn(p.x, p.y, p.z, 1, { spread: 0.05, up: 0.02, size: 0.028, life: 0.28, out: 0.15, color: [0.95, 0.94, 0.9] });
+    }
+    /* sweat flicking off a player who is working hard */
+    sweatT += dt;
+    if (sweatT > 0.22) {
+      sweatT = 0;
+      for (const q of players) {
+        if (!q.g || !(q.speed > 3.2 || q.pose === 'jump')) continue;
+        spawn(q.g.position.x, 1.5 + Math.random() * 0.3, q.g.position.z, 2, { spread: 0.18, up: 0.6, size: 0.022, life: 0.5, out: 0.6, color: [1, 0.99, 0.96] });
+      }
+    }
     /* spin bleeds off in the air */
     if (spin) spin.multiplyScalar(Math.max(0, 1 - 0.42 * dt));
     /* landing: squash the ball and kick up dust once per bounce */
@@ -378,6 +458,14 @@
         const m = o.material;
         if (m.envMapIntensity !== undefined) m.envMapIntensity = 1.15;
         if (m.roughness !== undefined) m.roughness = Math.min(0.95, Math.max(0.42, m.roughness));
+        /* skin: a little subsurface warmth and a softer sheen */
+        if (m.emissive && m.color) {
+          const cr = m.color.r, cg = m.color.g, cb = m.color.b;
+          if (cr > 0.42 && cr > cg && cg > cb && cr - cb > 0.05) {
+            m.emissive.copy(m.color).multiplyScalar(0.085);
+            if (m.roughness !== undefined) m.roughness = Math.min(0.68, m.roughness);
+          }
+        }
         m.needsUpdate = true;
       });
     }
