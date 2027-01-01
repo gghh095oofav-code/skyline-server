@@ -199,6 +199,7 @@
 
   /* ====================================================== PARTICLES */
   const PMAX = 460;
+  let PACTIVE = PMAX;
   const pGeo = new T3.BufferGeometry();
   const pPos = new Float32Array(PMAX * 3), pVel = new Float32Array(PMAX * 3);
   const pLife = new Float32Array(PMAX), pAge = new Float32Array(PMAX);
@@ -224,7 +225,7 @@
     const spread = opt.spread || 0.9, up = opt.up || 1.1, size = opt.size || 0.05, life = opt.life || 0.7;
     const col = opt.color || [0.82, 0.78, 0.7];
     for (let i = 0; i < n; i++) {
-      const k = pNext; pNext = (pNext + 1) % PMAX;
+      const k = pNext; pNext = (pNext + 1) % PACTIVE;
       const a = RND() * 6.2832, r = Math.pow(RND(), 0.6) * spread;
       pPos[k * 3] = x + Math.cos(a) * r * 0.35;
       pPos[k * 3 + 1] = y + RND() * 0.06;
@@ -240,7 +241,7 @@
   }
   function stepParticles(dt) {
     let live = false;
-    for (let i = 0; i < PMAX; i++) {
+    for (let i = 0; i < PACTIVE; i++) {
       if (pLife[i] <= 0) { if (pAlp[i] !== 0) pAlp[i] = 0; continue; }
       live = true;
       pAge[i] += dt;
@@ -292,43 +293,77 @@
   }
 
 
-  /* ================= v17.1 COURT DETAIL: paint wear, net cords, metal posts */
+  /* ================= v17.2 COURT: tiled maple planks + crisp painted lines */
   (function courtDetail() {
+    const CW = 9.14, CL = 18.14, TILE = 3.6;
     try {
-      const FW = 19, FL = 31, W = 1024, H = 1706;
-      const c = cv(W, H), x = c.getContext('2d');
-      const sx = W / FW, sz = H / FL, px = v => (v + FW / 2) * sx, pz = v => (v + FL / 2) * sz;
-      const R = seeded(515);
-      const lines = [];
-      for (const z of [-9, -3, 0, 3, 9]) lines.push([[-4.5, z], [4.5, z]]);
-      for (const xx of [-4.5, 4.5]) lines.push([[xx, -9], [xx, 9]]);
-      for (const seg of lines) {
-        const horizontal = seg[0][1] === seg[1][1];
-        for (let i = 0; i < 120; i++) {
-          const t = R();
-          const wx = seg[0][0] + (seg[1][0] - seg[0][0]) * t, wz = seg[0][1] + (seg[1][1] - seg[0][1]) * t;
-          const off = (R() - 0.5) * 0.1;
-          const cx = px(wx + (horizontal ? 0 : off)), cy = pz(wz + (horizontal ? off : 0));
-          x.fillStyle = 'rgba(150,96,46,' + (0.07 + R() * 0.2).toFixed(2) + ')';
-          x.fillRect(cx - (1 + R() * 4) / 2, cy - (1 + R() * 2.5) / 2, 1 + R() * 4, 1 + R() * 2.5);
+      const S = 1024, c = cv(S, S), g = c.getContext('2d');
+      const R = seeded(2024), planks = 9, pw = S / planks;
+      g.fillStyle = '#a4561f'; g.fillRect(0, 0, S, S);
+      for (let i = 0; i < planks; i++) {
+        const x0 = i * pw, sh = 0.84 + R() * 0.3;
+        g.fillStyle = 'rgb(' + Math.round(172 * sh) + ',' + Math.round(92 * sh) + ',' + Math.round(34 * sh) + ')';
+        g.fillRect(x0, 0, pw, S);
+        /* grain: short strokes, kept away from the tile edges so repeats stay clean */
+        for (let k = 0; k < 90; k++) {
+          const y = R() * S, len = 40 + R() * S * 0.33;
+          g.strokeStyle = R() < 0.55 ? 'rgba(92,42,10,' + (0.05 + R() * 0.13).toFixed(2) + ')'
+            : 'rgba(255,196,132,' + (0.04 + R() * 0.1).toFixed(2) + ')';
+          g.lineWidth = 0.7 + R() * 1.7;
+          let x = x0 + 3 + R() * (pw - 6);
+          g.beginPath(); g.moveTo(x, y);
+          for (let q = 1; q <= 6; q++) { x += (R() - 0.5) * 2.4; g.lineTo(x, y + len / 6 * q); }
+          g.stroke();
+        }
+        if (R() < 0.65) {
+          const kx = x0 + pw * (0.25 + R() * 0.5), ky = R() * S, kr = 2.5 + R() * 6;
+          const rg = g.createRadialGradient(kx, ky, 0, kx, ky, kr);
+          rg.addColorStop(0, 'rgba(64,26,6,.55)'); rg.addColorStop(1, 'rgba(64,26,6,0)');
+          g.fillStyle = rg; g.beginPath(); g.arc(kx, ky, kr, 0, 6.2832); g.fill();
+        }
+        g.fillStyle = 'rgba(38,16,3,.6)'; g.fillRect(x0 - 0.9, 0, 1.8, S);
+        g.fillStyle = 'rgba(255,206,152,.18)'; g.fillRect(x0 + 1.0, 0, 1.1, S);
+      }
+      g.fillStyle = 'rgba(38,16,3,.6)'; g.fillRect(S - 1.0, 0, 1.8, S);
+      const alb = texFrom(c, { repeat: [CW / TILE, CL / TILE], aniso: 16 });
+      const nrm = texFrom(normalFrom(c, 1.1), { srgb: false, repeat: [CW / TILE, CL / TILE], aniso: 16 });
+      const wood = new T3.MeshStandardMaterial({ map: alb, normalMap: nrm, roughness: 0.30, metalness: 0, envMapIntensity: 0.5 });
+      if (wood.normalScale) wood.normalScale.set(0.55, 0.55);
+      const court = new T3.Mesh(new T3.PlaneGeometry(CW, CL), wood);
+      court.rotation.x = -PI / 2; court.position.y = 0.0016; court.receiveShadow = true; scene.add(court);
+
+      /* painted lines drawn on top, with chipped paint and scuffs */
+      const W = 768, H = 1524, lc = cv(W, H), lg = lc.getContext('2d');
+      const px = v => (v + CW / 2) / CW * W, pz = v => (v + CL / 2) / CL * H;
+      lg.strokeStyle = '#f7f7f2'; lg.lineWidth = Math.max(2, W / CW * 0.05);
+      const seg = [[-4.5, -9, 4.5, -9], [-4.5, 9, 4.5, 9], [-4.5, -9, -4.5, 9], [4.5, -9, 4.5, 9],
+        [-4.5, -3, 4.5, -3], [-4.5, 3, 4.5, 3], [-4.5, 0, 4.5, 0]];
+      for (const [x1, z1, x2, z2] of seg) { lg.beginPath(); lg.moveTo(px(x1), pz(z1)); lg.lineTo(px(x2), pz(z2)); lg.stroke(); }
+      const R2 = seeded(77);
+      for (const [x1, z1, x2, z2] of seg) {
+        const horiz = z1 === z2;
+        for (let i = 0; i < 90; i++) {
+          const t = R2(), wx = x1 + (x2 - x1) * t, wz = z1 + (z2 - z1) * t;
+          const off = (R2() - 0.5) * 0.055;
+          lg.fillStyle = 'rgba(150,96,46,' + (0.12 + R2() * 0.4).toFixed(2) + ')';
+          lg.fillRect(px(wx + (horiz ? 0 : off)) - 1 - R2() * 2, pz(wz + (horiz ? off : 0)) - 1, 1 + R2() * 3, 1 + R2() * 2);
         }
       }
-      for (let i = 0; i < 150; i++) {
-        const cx = R() * W, cy = pz(-9 + R() * 18);
-        x.strokeStyle = 'rgba(58,36,18,' + (0.03 + R() * 0.06).toFixed(2) + ')';
-        x.lineWidth = 0.8 + R() * 2.2;
-        x.beginPath(); x.moveTo(cx, cy); x.lineTo(cx + (R() - 0.5) * 46, cy + (R() - 0.5) * 16); x.stroke();
+      for (let i = 0; i < 130; i++) {
+        lg.strokeStyle = 'rgba(56,32,14,' + (0.03 + R2() * 0.07).toFixed(2) + ')';
+        lg.lineWidth = 0.8 + R2() * 2;
+        const cx = R2() * W, cy = R2() * H;
+        lg.beginPath(); lg.moveTo(cx, cy); lg.lineTo(cx + (R2() - 0.5) * 40, cy + (R2() - 0.5) * 14); lg.stroke();
       }
-      const ovTex = texFrom(c, { aniso: 8 });
-      const ov = new T3.Mesh(floor.geometry, new T3.MeshBasicMaterial({ map: ovTex, transparent: true, depthWrite: false, opacity: 0.7 }));
-      ov.rotation.x = -PI / 2; ov.position.y = 0.0035; ov.renderOrder = 1; scene.add(ov);
-    } catch (e) { console.warn('court detail: ' + e.message); }
+      const lineMat = new T3.MeshBasicMaterial({ map: texFrom(lc, { aniso: 16 }), transparent: true, depthWrite: false, opacity: 0.96 });
+      const lines = new T3.Mesh(new T3.PlaneGeometry(CW, CL), lineMat);
+      lines.rotation.x = -PI / 2; lines.position.y = 0.0038; lines.renderOrder = 1; scene.add(lines);
+    } catch (e) { console.warn('court: ' + e.message); }
 
     try {
       /* thinner, cleaner cords */
       const W = 2048, H = 224, c = cv(W, H), g = c.getContext('2d');
-      g.clearRect(0, 0, W, H);
-      g.lineCap = 'round';
+      g.clearRect(0, 0, W, H); g.lineCap = 'round';
       for (let xx = 0; xx <= W; xx += 21.3) {
         g.strokeStyle = 'rgba(232,230,222,.92)'; g.lineWidth = 1.7;
         g.beginPath(); g.moveTo(xx, 0); g.lineTo(xx, H); g.stroke();
@@ -344,7 +379,6 @@
     } catch (e) { console.warn('net cords: ' + e.message); }
 
     try {
-      /* steel posts instead of flat navy sticks */
       const steel = new T3.MeshStandardMaterial({ color: new T3.Color(0x9aa3ad), metalness: 0.85, roughness: 0.34, envMapIntensity: 0.9 });
       netGroup.traverse(function (o) {
         if (o.isMesh && o.geometry && o.geometry.type === 'CylinderGeometry' && o.geometry.parameters.height > 2) {
@@ -470,6 +504,38 @@
       });
     }
   }
+
+
+  /* ============ performance preset (OFF by default, for weak phones)
+     window.setSkyPerf('low') or localStorage 'sky.perf'='low' or URL #perf=low  */
+  function applyPerf(level) {
+    const low = level === 'low';
+    window.SKY_PERF = low ? 'low' : 'normal';
+    try {
+      if (low) {
+        if (sun && sun.shadow) {
+          sun.shadow.mapSize.set(1024, 1024);
+          if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+        }
+        PACTIVE = 220;
+        try { prop.visible = false; } catch (e) { }
+        try { if (typeof crowd !== 'undefined' && crowd) crowd.visible = false; } catch (e) { }
+        try { if (typeof ghosts !== 'undefined' && ghosts) ghosts.forEach(function (h) { if (h && h.o) h.o.visible = false; }); } catch (e) { }
+        try { scene.traverse(function (o) { if (o.isMesh && o.geometry && o.geometry.type === 'PlaneGeometry' && o.material && o.material.transparent && o.material.opacity !== undefined && o.renderOrder === 3) o.visible = false; }); } catch (e) { }
+      } else {
+        if (sun && sun.shadow) { sun.shadow.mapSize.set(2048, 2048); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
+        PACTIVE = PMAX;
+        try { prop.visible = true; } catch (e) { }
+      }
+    } catch (e) { console.warn('perf: ' + e.message); }
+    return window.SKY_PERF;
+  }
+  window.setSkyPerf = applyPerf;
+  try {
+    const urlLow = /[#&]perf=low/.test(location.hash + location.search);
+    const stored = localStorage.getItem('sky.perf');
+    if (urlLow || stored === 'low') setTimeout(function () { applyPerf('low'); }, 1200);
+  } catch (e) { }
 
   /* ============================================================== LOOP */
   const rf = window.renderFrame;
