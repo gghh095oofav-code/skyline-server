@@ -1,0 +1,406 @@
+/* ============================================================
+   Skyline Spike v17 — AAA look & feel
+   PBR textures (ball, court, net), HDRI sky + image based lighting,
+   contact shadows, particles, ball flight polish.
+   Additive only: the gameplay, rules, AI and multiplayer stay as they are.
+   ============================================================ */
+(function () {
+  if (!window.THREE) return;
+  const T3 = THREE;
+  const PI = Math.PI;
+
+  /* ---------------------------------------------------------- helpers */
+  const cv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  function texFrom(canvas, o) {
+    o = o || {};
+    const t = new T3.CanvasTexture(canvas);
+    if (o.srgb !== false) t.encoding = T3.sRGBEncoding;
+    t.anisotropy = o.aniso || 8;
+    if (o.repeat) { t.wrapS = t.wrapT = T3.RepeatWrapping; t.repeat.set(o.repeat[0], o.repeat[1]); }
+    return t;
+  }
+  /* grayscale height canvas -> tangent space normal map */
+  function normalFrom(heightCanvas, strength) {
+    const w = heightCanvas.width, h = heightCanvas.height;
+    const src = heightCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+    const out = cv(w, h), oc = out.getContext('2d'), img = oc.createImageData(w, h);
+    const H = (x, y) => { x = (x + w) % w; y = (y + h) % h; return src[(y * w + x) * 4] / 255; };
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const dx = (H(x + 1, y) - H(x - 1, y)) * strength;
+        const dy = (H(x, y + 1) - H(x, y - 1)) * strength;
+        const nx = -dx, ny = -dy, l = Math.sqrt(nx * nx + ny * ny + 1);
+        const o = (y * w + x) * 4;
+        img.data[o] = (nx / l * 0.5 + 0.5) * 255;
+        img.data[o + 1] = (ny / l * 0.5 + 0.5) * 255;
+        img.data[o + 2] = (1 / l * 0.5 + 0.5) * 255;
+        img.data[o + 3] = 255;
+      }
+    }
+    oc.putImageData(img, 0, 0);
+    return out;
+  }
+  const RND = (() => { let s = 20270102; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; })();
+
+  /* ============================================================ BALL
+     Real volleyball surface: 18 stitched panels, dimpled "dotted"
+     leather, seams and a little wear.  Albedo + normal + roughness.  */
+  (function ball() {
+    const W = 1024, H = 512;
+    const alb = cv(W, H), hgt = cv(W, H), rou = cv(W, H);
+    const ac = alb.getContext('2d'), hc = hgt.getContext('2d'), rc = rou.getContext('2d');
+    const A = ac.createImageData(W, H), Hh = hc.createImageData(W, H), Rr = rc.createImageData(W, H);
+    const R = seeded(31);
+    const CREAM = [238, 234, 222], GOLD = [246, 199, 45], NAVY = [26, 62, 140], SEAM = [58, 52, 46];
+    /* panel palette: cream body, gold + navy accent bands, like a match ball */
+    const PAL = [[CREAM, GOLD, CREAM], [NAVY, CREAM, NAVY], [CREAM, CREAM, GOLD]];
+    for (let y = 0; y < H; y++) {
+      const th = (y + 0.5) / H * PI, st = Math.sin(th), ct = Math.cos(th);
+      for (let x = 0; x < W; x++) {
+        const ph = (x + 0.5) / W * 2 * PI;
+        const d = [-Math.cos(ph) * st, ct, Math.sin(ph) * st];
+        const ax = Math.abs(d[0]), ay = Math.abs(d[1]), az = Math.abs(d[2]);
+        const k = ax > ay && ax > az ? 0 : ay > az ? 1 : 2;
+        const u = d[(k + 1) % 3] / (k === 0 ? ax : k === 1 ? ay : az);
+        const w = d[(k + 2) % 3] / (k === 0 ? ax : k === 1 ? ay : az);
+        const s = (u + 1) * 1.5, col = Math.min(2, s | 0);
+        const seam = Math.min(Math.abs(s - Math.round(s)) / 1.5, 1 - Math.abs(w), 1 - Math.abs(u));
+        const base = PAL[k][col];
+        /* dimple dots: hex lattice in texture space, dimples sit inside the panels */
+        const gx = x / 15.5, gy = y / 13.4 + (Math.floor(gx) % 2) * 0.5;
+        const fx = (gx - Math.floor(gx) - 0.5) * 15.5, fy = (gy - Math.floor(gy) - 0.5) * 13.4;
+        const dot = Math.sqrt(fx * fx + fy * fy);
+        const dimple = Math.max(0, 1 - Math.max(0, dot - 2.4) / 1.9);
+        const wear = R() * 0.06;
+        let r = base[0], g = base[1], b = base[2], h = 1, ro = 0.5;
+        if (seam < 0.02) { r = SEAM[0]; g = SEAM[1]; b = SEAM[2]; h = 0.15; ro = 0.85; }
+        else if (seam < 0.045) { const t = (seam - 0.02) / 0.025; r = base[0] * (0.55 + 0.45 * t); g = base[1] * (0.55 + 0.45 * t); b = base[2] * (0.55 + 0.45 * t); h = 0.45 + 0.3 * t; ro = 0.72; }
+        else {
+          /* dimpled leather: darker well, lit rim */
+          h = 1 - 0.55 * dimple;
+          const shade = 1 - 0.2 * dimple + 0.08 * Math.max(0, 1 - Math.abs(dot - 3.9) / 0.9);
+          r = base[0] * shade; g = base[1] * shade; b = base[2] * shade;
+          ro = 0.46 + 0.28 * dimple;
+        }
+        const o = (y * W + x) * 4;
+        A.data[o] = r * (1 - wear); A.data[o + 1] = g * (1 - wear); A.data[o + 2] = b * (1 - wear); A.data[o + 3] = 255;
+        Hh.data[o] = Hh.data[o + 1] = Hh.data[o + 2] = h * 255; Hh.data[o + 3] = 255;
+        Rr.data[o] = Rr.data[o + 1] = Rr.data[o + 2] = ro * 255; Rr.data[o + 3] = 255;
+      }
+    }
+    ac.putImageData(A, 0, 0); hc.putImageData(Hh, 0, 0); rc.putImageData(Rr, 0, 0);
+    /* scuffs and dirt in the seams */
+    ac.globalAlpha = 0.5;
+    for (let i = 0; i < 90; i++) {
+      const x = RND() * W, y = RND() * H, l = 6 + RND() * 34;
+      ac.strokeStyle = 'rgba(46,38,30,' + (0.05 + RND() * 0.1) + ')';
+      ac.lineWidth = 0.6 + RND() * 1.6;
+      ac.beginPath(); ac.moveTo(x, y); ac.lineTo(x + Math.cos(RND() * 6.28) * l, y + Math.sin(RND() * 6.28) * l); ac.stroke();
+    }
+    ac.globalAlpha = 1;
+    const albedo = texFrom(alb, { aniso: 8 });
+    const normal = texFrom(normalFrom(hgt, 2.6), { srgb: false, aniso: 8 });
+    const rough = texFrom(rou, { srgb: false, aniso: 4 });
+    ballMat.map = albedo;
+    ballMat.normalMap = normal;
+    if (ballMat.normalScale) ballMat.normalScale.set(0.85, 0.85);
+    ballMat.roughnessMap = rough;
+    ballMat.roughness = 1.0;
+    ballMat.bumpMap = null;
+    ballMat.metalness = 0.0;
+    ballMat.envMapIntensity = 0.75;
+    ballMat.needsUpdate = true;
+    if (ball && ball.geometry && ball.geometry.parameters.widthSegments < 64) {
+      const g2 = new T3.SphereGeometry(BR, 64, 44);
+      ball.geometry.dispose(); ball.geometry = g2;
+    }
+  })();
+
+  /* ============================================================ COURT
+     Wood grain + plank grooves as a normal map, plus a worn gloss
+     variation, so the maple floor catches the light like a real gym. */
+  (function court() {
+    const S = 512;
+    const hc = cv(S, S), c = hc.getContext('2d');
+    c.fillStyle = '#808080'; c.fillRect(0, 0, S, S);
+    const R = seeded(77);
+    /* planks run along the court length (texture V) */
+    const plank = S / 8;
+    for (let p = 0; p < 8; p++) {
+      const y0 = p * plank;
+      c.fillStyle = 'rgba(120,120,120,1)'; c.fillRect(0, y0, S, plank);
+      for (let i = 0; i < 260; i++) {
+        const y = y0 + R() * plank, x = R() * S, len = 30 + R() * 190;
+        c.strokeStyle = 'rgba(' + (R() < 0.5 ? 104 : 150) + ',' + 0 + ',' + 0 + ',0.5)';
+        c.strokeStyle = R() < 0.5 ? 'rgba(112,112,112,.55)' : 'rgba(148,148,148,.5)';
+        c.lineWidth = 0.6 + R() * 1.4;
+        c.beginPath(); c.moveTo(x, y); c.bezierCurveTo(x + len * 0.3, y + (R() - 0.5) * 4, x + len * 0.6, y + (R() - 0.5) * 4, x + len, y + (R() - 0.5) * 3); c.stroke();
+      }
+      /* board groove at the plank edge */
+      c.fillStyle = '#2a2a2a'; c.fillRect(0, y0 - 1.2, S, 2.4);
+      c.fillStyle = '#d8d8d8'; c.fillRect(0, y0 + 1.2, S, 1.2);
+    }
+    /* scuffs and shoe marks pressed into the finish */
+    for (let i = 0; i < 60; i++) {
+      const x = R() * S, y = R() * S, r = 4 + R() * 18;
+      const g = c.createRadialGradient(x, y, 0, x, y, r);
+      g.addColorStop(0, 'rgba(60,60,60,.5)'); g.addColorStop(1, 'rgba(128,128,128,0)');
+      c.fillStyle = g; c.fillRect(x - r, y - r, r * 2, r * 2);
+    }
+    const nmap = texFrom(normalFrom(hc, 1.5), { srgb: false, repeat: [5, 8], aniso: 8 });
+    floorMat.normalMap = nmap;
+    if (floorMat.normalScale) floorMat.normalScale.set(0.45, 0.45);
+    floorMat.needsUpdate = true;
+  })();
+
+  /* ============================================================== NET
+     Cords with round cross-section (normal map), fine 4-inch mesh,
+     white tape along the top and bottom. */
+  (function netm() {
+    const W = 2048, H = 224;
+    const hc = cv(W, H), c = hc.getContext('2d');
+    c.fillStyle = '#1a1a1a'; c.fillRect(0, 0, W, H);
+    const R = seeded(19);
+    c.lineCap = 'round';
+    for (let x = 0; x <= W; x += 21.3) {
+      c.strokeStyle = 'rgba(210,210,210,' + (0.85 + R() * 0.15) + ')';
+      c.lineWidth = 2.6; c.beginPath(); c.moveTo(x, 0); c.lineTo(x, H); c.stroke();
+    }
+    for (let y = 0; y <= H; y += 21.3) {
+      c.strokeStyle = 'rgba(210,210,210,' + (0.85 + R() * 0.15) + ')';
+      c.lineWidth = 2.6; c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke();
+    }
+    /* tape bands stay flat */
+    c.fillStyle = '#8a8a8a'; c.fillRect(0, 0, W, 24); c.fillRect(0, H - 10, W, 10);
+    const nmap = texFrom(normalFrom(hc, 1.2), { srgb: false, aniso: 4 });
+    if (net && net.material) {
+      net.material.normalMap = nmap;
+      if (net.material.normalScale) net.material.normalScale.set(0.6, 0.6);
+      net.material.roughness = 0.82;
+      net.material.needsUpdate = true;
+    }
+  })();
+
+  /* ===================================================== SHADOWS / LIGHT */
+  ren.shadowMap.type = T3.PCFSoftShadowMap;
+  ren.toneMappingExposure = 0.60;
+  if (sun && sun.shadow) {
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.radius = 3.2;
+    sun.shadow.bias = -0.00022;
+    sun.shadow.normalBias = 0.022;
+  }
+  /* a tight dark core under the ball, on top of the soft blob */
+  let ballCore = null;
+  try {
+    ballCore = mesh(new T3.PlaneGeometry(0.5, 0.5), new T3.MeshBasicMaterial({ map: blobTex, transparent: true, opacity: 0.55, depthWrite: false }), scene, 0, 0.007, 0);
+    ballCore.rotation.x = -PI / 2; ballCore.renderOrder = 1;
+  } catch (e) { /* ignore */ }
+
+  /* ====================================================== PARTICLES */
+  const PMAX = 300;
+  const pGeo = new T3.BufferGeometry();
+  const pPos = new Float32Array(PMAX * 3), pVel = new Float32Array(PMAX * 3);
+  const pLife = new Float32Array(PMAX), pAge = new Float32Array(PMAX);
+  const pSize = new Float32Array(PMAX), pAlp = new Float32Array(PMAX);
+  const pCol = new Float32Array(PMAX * 3);
+  pGeo.setAttribute('position', new T3.BufferAttribute(pPos, 3));
+  pGeo.setAttribute('aSize', new T3.BufferAttribute(pSize, 1));
+  pGeo.setAttribute('aAlpha', new T3.BufferAttribute(pAlp, 1));
+  pGeo.setAttribute('aColor', new T3.BufferAttribute(pCol, 3));
+  const pMat = new T3.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: T3.NormalBlending,
+    vertexShader: 'attribute float aSize;attribute float aAlpha;attribute vec3 aColor;varying float vA;varying vec3 vC;' +
+      'void main(){vA=aAlpha;vC=aColor;vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=aSize*420.0/max(-mv.z,0.6);gl_Position=projectionMatrix*mv;}',
+    fragmentShader: 'varying float vA;varying vec3 vC;void main(){vec2 d=gl_PointCoord-vec2(0.5);float r=length(d);if(r>0.5)discard;' +
+      'float a=smoothstep(0.5,0.12,r)*vA;if(a<=0.001)discard;gl_FragColor=vec4(vC,a);}'
+  });
+  const points = new T3.Points(pGeo, pMat);
+  points.frustumCulled = false; points.renderOrder = 3;
+  scene.add(points);
+  let pNext = 0;
+  function spawn(x, y, z, n, opt) {
+    opt = opt || {};
+    const spread = opt.spread || 0.9, up = opt.up || 1.1, size = opt.size || 0.05, life = opt.life || 0.7;
+    const col = opt.color || [0.82, 0.78, 0.7];
+    for (let i = 0; i < n; i++) {
+      const k = pNext; pNext = (pNext + 1) % PMAX;
+      const a = RND() * 6.2832, r = Math.pow(RND(), 0.6) * spread;
+      pPos[k * 3] = x + Math.cos(a) * r * 0.35;
+      pPos[k * 3 + 1] = y + RND() * 0.06;
+      pPos[k * 3 + 2] = z + Math.sin(a) * r * 0.35;
+      pVel[k * 3] = Math.cos(a) * r * (opt.out || 1.2);
+      pVel[k * 3 + 1] = up * (0.35 + RND() * 0.9);
+      pVel[k * 3 + 2] = Math.sin(a) * r * (opt.out || 1.2);
+      pLife[k] = life * (0.6 + RND() * 0.8); pAge[k] = 0;
+      pSize[k] = size * (0.6 + RND() * 0.9);
+      pAlp[k] = 0;
+      pCol[k * 3] = col[0]; pCol[k * 3 + 1] = col[1]; pCol[k * 3 + 2] = col[2];
+    }
+  }
+  function stepParticles(dt) {
+    let live = false;
+    for (let i = 0; i < PMAX; i++) {
+      if (pLife[i] <= 0) { if (pAlp[i] !== 0) pAlp[i] = 0; continue; }
+      live = true;
+      pAge[i] += dt;
+      const t = pAge[i] / pLife[i];
+      if (t >= 1) { pLife[i] = 0; pAlp[i] = 0; continue; }
+      const drag = 1 - Math.min(0.9, dt * 3.2);
+      pVel[i * 3] *= drag; pVel[i * 3 + 2] *= drag;
+      pVel[i * 3 + 1] = pVel[i * 3 + 1] * drag - 1.6 * dt;
+      pPos[i * 3] += pVel[i * 3] * dt;
+      pPos[i * 3 + 1] = Math.max(0.012, pPos[i * 3 + 1] + pVel[i * 3 + 1] * dt);
+      pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
+      pAlp[i] = Math.sin(Math.min(1, t * 6) * 1.5708) * (1 - t) * 0.85;
+      pSize[i] += dt * 0.02;
+    }
+    if (live) {
+      pGeo.attributes.position.needsUpdate = true;
+      pGeo.attributes.aSize.needsUpdate = true;
+      pGeo.attributes.aAlpha.needsUpdate = true;
+      pGeo.attributes.aColor.needsUpdate = true;
+    }
+  }
+
+  /* ============================================== EVENT HOOKS (audio->fx) */
+  if (window.Snd) {
+    const f0 = Snd.floor;
+    Snd.floor = function (s) {
+      f0.apply(Snd, arguments);
+      const k = Math.max(0.4, Math.min(1, s || 0.7));
+      spawn(p.x, 0.02, p.z, Math.round(10 + 14 * k), { spread: 0.75 + k, up: 0.9 + k, size: 0.055, life: 0.6, out: 1.5 });
+    };
+    const h0 = Snd.hit;
+    Snd.hit = function (s) {
+      h0.apply(Snd, arguments);
+      if (last && (last.lastKind === 'SPIKE' || last.lastKind === 'SERVE' || last.lastKind === 'BLOCK')) {
+        spawn(p.x, Math.max(0.4, p.y), p.z, 22, { spread: 0.5, up: 1.6, size: 0.045, life: 0.45, out: 2.2, color: [1, 0.96, 0.82] });
+      }
+    };
+    const st0 = Snd.step;
+    Snd.step = function () {
+      st0.apply(Snd, arguments);
+      const q = window.me ? me() : null;
+      if (q && q.g) spawn(q.g.position.x, 0.02, q.g.position.z, 4, { spread: 0.35, up: 0.35, size: 0.04, life: 0.4, out: 0.7 });
+    };
+    const p0 = Snd.pass;
+    Snd.pass = function () {
+      p0.apply(Snd, arguments);
+      spawn(p.x, Math.max(0.5, p.y), p.z, 8, { spread: 0.3, up: 0.5, size: 0.035, life: 0.4, out: 1.2 });
+    };
+  }
+
+  /* ====================================================== BALL FLIGHT */
+  const squash = { v: 0 };
+  let prevY = 0, prevVy = 0, wasDown = false;
+  function ballPolish(dt) {
+    /* spin bleeds off in the air */
+    if (spin) spin.multiplyScalar(Math.max(0, 1 - 0.42 * dt));
+    /* landing: squash the ball and kick up dust once per bounce */
+    const vy = v.y;
+    if (p.y <= BR + 0.004 && vy > 0.4 && prevVy < -0.4) {
+      squash.v = Math.min(0.16, Math.abs(prevVy) * 0.012);
+      spawn(p.x, 0.02, p.z, 6, { spread: 0.4, up: 0.5, size: 0.05, life: 0.5, out: 1.1 });
+    }
+    prevVy = vy;
+    squash.v *= Math.max(0, 1 - dt * 7);
+    if (ball) ball.scale.set(1 + squash.v, 1 - squash.v, 1 + squash.v);
+    /* contact shadow follows the ball's height */
+    if (ballCore) {
+      ballCore.position.set(p.x, 0.007, p.z);
+      const k = Math.max(0, 1 - (p.y - BR) / 3.2);
+      ballCore.scale.setScalar(0.55 + (1 - k) * 0.9);
+      ballCore.material.opacity = 0.05 + 0.5 * k * k;
+    }
+  }
+
+  /* ================================================= HDRI SKY + IBL */
+  function applySky(url) {
+    const loader = new T3.TextureLoader();
+    loader.load(url, function (img) {
+      img.encoding = T3.sRGBEncoding;
+      /* sky dome: the sphere's own UVs run the other way round, so mirror u */
+      const dome = img.clone();
+      dome.needsUpdate = true;
+      dome.wrapS = T3.RepeatWrapping;
+      dome.repeat.set(-1, 1); dome.offset.set(1, 0);
+      const domeMat = new T3.MeshBasicMaterial({ map: dome, side: T3.BackSide, depthWrite: false });
+      if (sky) { sky.material = domeMat; }
+      /* image based lighting: soft sky light plus real reflections everywhere */
+      try {
+        const pm = new T3.PMREMGenerator(ren);
+        pm.compileEquirectangularShader && pm.compileEquirectangularShader();
+        const env = pm.fromEquirectangular(img);
+        scene.environment = env.texture;
+        pm.dispose();
+      } catch (e) { console.warn('env: ' + e.message); }
+      /* move the sun to where the photo's sun is, so shadows agree with the sky */
+      if (typeof SUN_DIR !== 'undefined') {
+        SUN_DIR.set(0.553, 0.743, 0.377).normalize();
+        if (sun) { sun.position.copy(SUN_DIR).multiplyScalar(22); sun.intensity = 3.1; }
+        if (hemi) hemi.intensity = 0.24;
+        if (typeof reflU !== 'undefined' && reflU.uSky) reflU.uSky.value.set(0.52, 0.66, 0.86);
+      }
+      if (typeof bakeSky === 'function') setTimeout(bakeSky, 60);
+      /* the photo sky is a strong light source: keep it from washing the scene out */
+      const seen = new Set();
+      scene.traverse(function (o) {
+        if (!o.isMesh) return;
+        const m = o.material; if (!m) return;
+        (Array.isArray(m) ? m : [m]).forEach(function (mm) {
+          if (seen.has(mm) || mm.envMapIntensity === undefined) return;
+          seen.add(mm);
+          mm.envMapIntensity = 0.42;
+          mm.needsUpdate = true;
+        });
+      });
+      floorMat.envMapIntensity = 0.55;
+      floorMat.needsUpdate = true;
+      ballMat.envMapIntensity = 0.6;
+      ballMat.needsUpdate = true;
+      window.__skyLoaded = true;
+    }, undefined, function (e) { console.warn('sky: ' + (e && e.message)); });
+  }
+  if (window.packReady) {
+    window.packReady.then(function () {
+      if (window.SKY_PACK && window.SKY_PACK.skyURL) applySky(window.SKY_PACK.skyURL);
+    });
+  }
+
+  /* ================================================== CHARACTER SHEEN */
+  function polishCharacters() {
+    if (!window.players) return;
+    for (const q of players) {
+      const rig = q._charRig; if (!rig || !rig.model) continue;
+      rig.model.traverse(function (o) {
+        if (!o.isMesh || !o.material) return;
+        const m = o.material;
+        if (m.envMapIntensity !== undefined) m.envMapIntensity = 1.15;
+        if (m.roughness !== undefined) m.roughness = Math.min(0.95, Math.max(0.42, m.roughness));
+        m.needsUpdate = true;
+      });
+    }
+  }
+
+  /* ============================================================== LOOP */
+  const rf = window.renderFrame;
+  let lastT = performance.now(), polT = 0;
+  window.renderFrame = function () {
+    const now = performance.now();
+    let dt = (now - lastT) / 1000; lastT = now;
+    if (!(dt > 0)) dt = 0.016;
+    if (dt > 0.1) dt = 0.1;
+    try {
+      ballPolish(dt);
+      stepParticles(dt);
+      polT += dt;
+      if (polT > 2.5) { polT = 0; polishCharacters(); }
+    } catch (e) { /* never break the frame */ }
+    return rf.apply(this, arguments);
+  };
+
+  /* first pass a moment after the characters are attached */
+  setTimeout(polishCharacters, 2500);
+  window.__aaaReady = true;
+})();

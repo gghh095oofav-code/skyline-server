@@ -1,0 +1,6 @@
+Skyline Spike client update (v14 / versionCode 46).
+- Smaller APK: characters, sky and heavy textures now download once on first launch (progress bar) and are cached on the phone.
+- Realistic look: dotted volleyball panels with normal map, maple court grain normal map, net cord normal map, HDRI sky with image based lighting, soft shadows, contact shadows, ACES tone mapping.
+- Physics and effects: ball spin bleed-off, squash on bounce, dust on bounces and landings, impact bursts on spikes.
+- 14 selectable characters: 8 anime models plus 6 alternate kits. Adding a character is one manifest entry.
+- Multiplayer protocol unchanged (volley-mp v1).
