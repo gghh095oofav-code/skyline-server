@@ -393,7 +393,7 @@
     try {
       const S = 512, c = cv(S, S), g = c.getContext('2d');
       const R = seeded(303);
-      g.fillStyle = '#27646b'; g.fillRect(0, 0, S, S);
+      g.fillStyle = '#123a40'; g.fillRect(0, 0, S, S);
       for (let i = 0; i < 900; i++) {
         g.fillStyle = R() < 0.5 ? 'rgba(10,44,50,' + (0.05 + R() * 0.12).toFixed(2) + ')'
           : 'rgba(150,205,205,' + (0.03 + R() * 0.08).toFixed(2) + ')';
@@ -409,7 +409,7 @@
       floorMat.map = t;
       if (floorMat.color) floorMat.color.setHex(0xffffff);
       floorMat.needsUpdate = true;
-      try { ground.material.color.setHex(0x35787f); ground.material.needsUpdate = true; } catch (e) { }
+      try { ground.material.color.setHex(0x1d525c); ground.material.needsUpdate = true; } catch (e) { }
     } catch (e) { console.warn('apron: ' + e.message); }
   })();
 
