@@ -648,6 +648,45 @@
     if (urlLow || stored === 'low') setTimeout(function () { applyPerf('low'); }, 1200);
   } catch (e) { }
 
+  /* ================================================== POST: vignette + grade */
+  /* cheap screen-space pass: soft vignette + slight cool-shadow / warm-highlight
+     grade. Rendered as one full-screen quad after the scene, so no extra
+     render targets and no extra draw calls in the scene itself. */
+  let ovScene = null, ovCam = null, ovMat = null, ovRen = null;
+  try {
+    ovScene = new T3.Scene();
+    ovCam = new T3.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    ovMat = new T3.ShaderMaterial({
+      transparent: true, depthTest: false, depthWrite: false,
+      uniforms: {
+        uStr: { value: 0.58 },
+        uTint: { value: new T3.Color(0x08131a) },
+        uWarm: { value: 0.035 }
+      },
+      vertexShader: [
+        'varying vec2 vUv;',
+        'void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }'
+      ].join('\n'),
+      fragmentShader: [
+        'varying vec2 vUv;',
+        'uniform float uStr; uniform vec3 uTint; uniform float uWarm;',
+        'void main(){',
+        '  vec2 p = vUv - 0.5;',
+        '  float d = length(p * vec2(1.06, 1.0)) * 1.42;',
+        '  float vig = smoothstep(0.34, 1.02, d) * uStr;',
+        '  float top = smoothstep(0.55, 1.0, vUv.y) * uWarm;',
+        '  vec3 col = mix(uTint, vec3(0.14, 0.10, 0.05), top);',
+        '  float a = clamp(vig + top * 0.5, 0.0, 0.85);',
+        '  gl_FragColor = vec4(col, a);',
+        '}'
+      ].join('\n')
+    });
+    const q = new T3.Mesh(new T3.PlaneGeometry(2, 2), ovMat);
+    q.frustumCulled = false;
+    ovScene.add(q);
+    ovRen = ren;
+  } catch (e) { console.warn('post: ' + e.message); }
+
   /* ============================================================== LOOP */
   const rf = window.renderFrame;
   let lastT = performance.now(), polT = 0;
@@ -663,6 +702,21 @@
       if (polT > 2.5) { polT = 0; polishCharacters(); }
     } catch (e) { /* never break the frame */ }
     return rf.apply(this, arguments);
+  };
+
+  /* draw the post quad after the game's own render each frame */
+  const rfPost = window.renderFrame;
+  window.renderFrame = function () {
+    const out = rfPost.apply(this, arguments);
+    if (ovScene && ovRen) {
+      try {
+        const ac = ovRen.autoClear;
+        ovRen.autoClear = false;
+        ovRen.render(ovScene, ovCam);
+        ovRen.autoClear = ac;
+      } catch (e) { /* never break the frame */ }
+    }
+    return out;
   };
 
   /* first pass a moment after the characters are attached */
