@@ -388,6 +388,31 @@
     } catch (e) { console.warn('posts: ' + e.message); }
   })();
 
+  /* ================= v17.3: the apron outside the court, toned to match */
+  (function apron() {
+    try {
+      const S = 512, c = cv(S, S), g = c.getContext('2d');
+      const R = seeded(303);
+      g.fillStyle = '#27646b'; g.fillRect(0, 0, S, S);
+      for (let i = 0; i < 900; i++) {
+        g.fillStyle = R() < 0.5 ? 'rgba(10,44,50,' + (0.05 + R() * 0.12).toFixed(2) + ')'
+          : 'rgba(150,205,205,' + (0.03 + R() * 0.08).toFixed(2) + ')';
+        g.fillRect(R() * S, R() * S, 1 + R() * 3, 1 + R() * 3);
+      }
+      for (let i = 0; i < 60; i++) {
+        g.strokeStyle = 'rgba(8,36,42,' + (0.05 + R() * 0.09).toFixed(2) + ')';
+        g.lineWidth = 1 + R() * 3;
+        const x = R() * S, y = R() * S;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x + (R() - 0.5) * 90, y + (R() - 0.5) * 30); g.stroke();
+      }
+      const t = texFrom(c, { repeat: [5, 8], aniso: 8 });
+      floorMat.map = t;
+      if (floorMat.color) floorMat.color.setHex(0xffffff);
+      floorMat.needsUpdate = true;
+      try { ground.material.color.setHex(0x35787f); ground.material.needsUpdate = true; } catch (e) { }
+    } catch (e) { console.warn('apron: ' + e.message); }
+  })();
+
   /* ====================================================== BALL FLIGHT */
   const squash = { v: 0 };
   let prevY = 0, prevVy = 0, wasDown = false;
