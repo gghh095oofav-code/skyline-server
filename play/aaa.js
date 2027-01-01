@@ -648,6 +648,111 @@
     if (urlLow || stored === 'low') setTimeout(function () { applyPerf('low'); }, 1200);
   } catch (e) { }
 
+  /* ============================ STADIUM DRESSING: LED boards, scoreboard, floodlights */
+  const dress = { glow: [], led: null, boards: 0 };
+  try {
+    const D = new T3.Group(); D.name = 'skyDress'; scene.add(D);
+
+    /* --- LED advertising boards: emissive strip with scrolling offset */
+    const LW = 2048, LH = 128, lc = cv(LW, LH), lx = lc.getContext('2d');
+    lx.fillStyle = '#07121c'; lx.fillRect(0, 0, LW, LH);
+    const ADS = [
+      ['SKYLINE SPIKE', '#0b2b3a', '#4fd8ff'],
+      ['ACE ARENA', '#2a0d16', '#ff5d6c'],
+      ['VOLLEY PRO', '#0c2418', '#63ff9d'],
+      ['SERVE 21', '#251b05', '#ffcf5c'],
+      ['BLOCK ZONE', '#131033', '#9d8bff'],
+      ['SPIKE CITY', '#07222b', '#41e0d0']
+    ];
+    const seg = LW / ADS.length;
+    ADS.forEach(function (a, i) {
+      const x0 = i * seg;
+      lx.fillStyle = a[1]; lx.fillRect(x0 + 4, 8, seg - 8, LH - 16);
+      lx.strokeStyle = a[2]; lx.lineWidth = 3; lx.strokeRect(x0 + 10, 14, seg - 20, LH - 28);
+      lx.fillStyle = a[2];
+      lx.font = 'bold 62px sans-serif'; lx.textAlign = 'center'; lx.textBaseline = 'middle';
+      lx.fillText(a[0], x0 + seg / 2, LH / 2 + 2);
+    });
+    const ledTex = texFrom(lc, { aniso: 4 });
+    ledTex.wrapS = T3.RepeatWrapping; ledTex.wrapT = T3.ClampToEdgeWrapping;
+    ledTex.repeat.set(2, 1);
+    dress.led = ledTex;
+    const ledMat = new T3.MeshBasicMaterial({ map: ledTex, toneMapped: false, color: 0xd8e6f0 });
+    const frameMat = new T3.MeshLambertMaterial({ color: 0x141a20 });
+    const BH = 1.0, BY = 0.58;
+    function board(len, x, z, ry) {
+      const f = new T3.Mesh(new T3.BoxGeometry(len, BH + 0.12, 0.16), frameMat);
+      f.position.set(x, BY, z); f.rotation.y = ry; D.add(f);
+      const p = new T3.Mesh(new T3.PlaneGeometry(len - 0.16, BH - 0.1), ledMat);
+      p.position.set(x, BY, z); p.rotation.y = ry;
+      p.translateZ(0.09);
+      D.add(p); dress.boards++;
+    }
+    board(21.5, -7.35, 0, Math.PI / 2);
+    board(21.5, 7.35, 0, -Math.PI / 2);
+    board(15.2, 0, -11.6, 0);
+
+    /* --- scoreboard face over the far stand's black panel */
+    let sbPos = null;
+    scene.traverse(function (o) {
+      if (!o.isMesh || !o.geometry || !o.geometry.parameters) return;
+      const pa = o.geometry.parameters;
+      if (Math.abs((pa.width || 0) - 4.2) < 0.05 && Math.abs((pa.height || 0) - 1.9) < 0.05) {
+        const b = new T3.Box3().setFromObject(o); const ctr = new T3.Vector3(); b.getCenter(ctr);
+        sbPos = ctr;
+      }
+    });
+    if (sbPos) {
+      const SW = 640, SH = 288, sc2 = cv(SW, SH), sx = sc2.getContext('2d');
+      sx.fillStyle = '#04070a'; sx.fillRect(0, 0, SW, SH);
+      sx.fillStyle = '#0a1a26'; sx.fillRect(8, 8, SW - 16, SH - 16);
+      sx.fillStyle = '#63e8ff'; sx.font = 'bold 46px sans-serif'; sx.textAlign = 'center';
+      sx.fillText('SKYLINE SPIKE', SW / 2, 62);
+      sx.fillStyle = '#ffcf5c'; sx.font = 'bold 34px sans-serif';
+      sx.fillText('TEAM A', 120, 130); sx.fillText('TEAM B', SW - 120, 130);
+      sx.fillStyle = '#ffffff'; sx.font = 'bold 78px sans-serif';
+      sx.fillText('0', 120, 205); sx.fillText('0', SW - 120, 205);
+      sx.fillStyle = '#9fb4c2'; sx.font = 'bold 30px sans-serif';
+      sx.fillText('SET 1', SW / 2, 150);
+      sx.strokeStyle = '#1d3341'; sx.lineWidth = 3; sx.strokeRect(10, 10, SW - 20, SH - 20);
+      const sbTex = texFrom(sc2, { aniso: 4 });
+      const sbMat = new T3.MeshBasicMaterial({ map: sbTex, toneMapped: false });
+      const face = new T3.Mesh(new T3.PlaneGeometry(4.0, 1.7), sbMat);
+      face.position.set(sbPos.x, sbPos.y, sbPos.z + 0.14);
+      D.add(face);
+    }
+
+    /* --- floodlight towers with glow cards */
+    const glowCv = cv(128, 128), gx = glowCv.getContext('2d');
+    const grd = gx.createRadialGradient(64, 64, 2, 64, 64, 62);
+    grd.addColorStop(0, 'rgba(255,246,214,0.95)');
+    grd.addColorStop(0.35, 'rgba(255,232,170,0.42)');
+    grd.addColorStop(1, 'rgba(255,220,140,0)');
+    gx.fillStyle = grd; gx.fillRect(0, 0, 128, 128);
+    const glowTex = texFrom(glowCv, { aniso: 2 });
+    const steel = new T3.MeshLambertMaterial({ color: 0x6e7780 });
+    const lampMat = new T3.MeshBasicMaterial({ color: 0xfff3cf, toneMapped: false });
+    const glowMat = new T3.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: T3.AdditiveBlending, opacity: 0.55, toneMapped: false });
+    [[-17.5, -20.5], [17.5, -20.5], [-17.5, 21.5], [17.5, 21.5]].forEach(function (p) {
+      const t = new T3.Group(); t.position.set(p[0], 0, p[1]); D.add(t);
+      const mast = new T3.Mesh(new T3.BoxGeometry(0.42, 10.4, 0.42), steel); mast.position.y = 5.2; t.add(mast);
+      for (let i = 1; i <= 4; i++) {
+        const br = new T3.Mesh(new T3.BoxGeometry(1.5, 0.1, 0.1), steel);
+        br.position.y = i * 2.0; br.rotation.z = (i % 2 ? 1 : -1) * 0.5; t.add(br);
+      }
+      const head = new T3.Mesh(new T3.BoxGeometry(3.4, 1.7, 0.35), new T3.MeshLambertMaterial({ color: 0x2a3037 }));
+      head.position.set(0, 10.7, 0.1); t.add(head);
+      for (let r = 0; r < 2; r++) for (let cI = 0; cI < 4; cI++) {
+        const lamp = new T3.Mesh(new T3.PlaneGeometry(0.62, 0.55), lampMat);
+        lamp.position.set(-1.2 + cI * 0.8, 10.35 + r * 0.68, 0.3); t.add(lamp);
+      }
+      const gl = new T3.Mesh(new T3.PlaneGeometry(7.5, 5.4), glowMat.clone());
+      gl.position.set(0, 10.6, 0.42); t.add(gl); dress.glow.push(gl);
+      const halo = new T3.Mesh(new T3.PlaneGeometry(2.2, 2.2), glowMat.clone());
+      halo.position.set(0, 10.6, 0.36); halo.material.opacity = 0.9; t.add(halo);
+    });
+  } catch (e) { console.warn('dress: ' + e.message); }
+
   /* ================================================== POST: vignette + grade */
   /* cheap screen-space pass: soft vignette + slight cool-shadow / warm-highlight
      grade. Rendered as one full-screen quad after the scene, so no extra
@@ -704,9 +809,34 @@
     return rf.apply(this, arguments);
   };
 
+  /* animate the LED strip, and push the floodlight glow in night mode */
+  let ledT = 0, modeT = 0;
+  function dressTick(dt) {
+    try {
+      ledT += dt;
+      if (dress.led) dress.led.offset.x = (ledT * 0.045) % 1;
+      modeT += dt;
+      if (modeT > 0.5) {
+        modeT = 0;
+        let m = 'DAY';
+        try { m = localStorage.getItem('lbLight') || 'DAY'; } catch (e) { }
+        const night = m === 'NIGHT' ? 1 : (m === 'SUNSET' ? 0.55 : 0.3);
+        for (let i = 0; i < dress.glow.length; i++) {
+          const g2 = dress.glow[i];
+          if (g2.material) g2.material.opacity = 0.22 + night * 0.72;
+        }
+      }
+    } catch (e) { }
+  }
+
   /* draw the post quad after the game's own render each frame */
   const rfPost = window.renderFrame;
   window.renderFrame = function () {
+    try {
+      const dt2 = Math.min(0.05, (performance.now() - (window.__dressLast || performance.now())) / 1000);
+      window.__dressLast = performance.now();
+      dressTick(dt2);
+    } catch (e) { }
     const out = rfPost.apply(this, arguments);
     if (ovScene && ovRen) {
       try {
