@@ -1025,10 +1025,13 @@
   function draw(mat, target, w, h) {
     quadMesh.material = mat;
     post.internal = true;
+    const scissorWas = ren.getScissorTest ? ren.getScissorTest() : false;
+    if (scissorWas) ren.setScissorTest(false);
     ren.setRenderTarget(target || null);
     if (target) ren.setViewport(0, 0, w, h);
     else ren.setViewport(0, 0, post.w, post.h);
     ren.render(quadScene, quadCam);
+    if (scissorWas) ren.setScissorTest(true);
     post.internal = false;
   }
 
