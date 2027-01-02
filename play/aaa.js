@@ -822,9 +822,16 @@
     });
     window.__anisoMax = maxA;
   } catch (e) { console.warn('pbr: ' + e.message); }
+  /* keep the canvas filling the viewport even when the engine lowers its internal resolution */
+  try {
+    const st = document.createElement('style');
+    st.textContent = 'canvas{width:100vw!important;height:100vh!important;display:block!important}';
+    document.head.appendChild(st);
+  } catch (e) { }
+
   /* ============ POST PIPELINE: SSAO, bloom, DOF, motion blur, SSR, fog, ACES */
   const POST = {
-    on: true, ao: 1.0, bloom: 0.20, dof: 0.16, mb: 1.0, fog: 0.45, ssr: 0.30,
+    on: true, ao: 1.0, bloom: 0.20, dof: 0.16, mb: 1.0, fog: 0.45, ssr: 0.18,
     exposure: 0.92, focus: 7.5, q: 2
   };
   window.SKY_POST = POST;
@@ -949,7 +956,7 @@
     '    vec3 V = normalize(-P);',
     '    float fres = pow(1.0 - clamp(dot(V, N), 0.0, 1.0), 4.0);',
     '    vec3 R = reflect(-V, N);',
-    '    col += ssrRay(P, R) * uSSRStr * clamp(fres * 3.2, 0.0, 1.0);',
+    '    col += ssrRay(P, R) * uSSRStr * clamp(fres * 1.7, 0.0, 1.0) * 0.5;',
     '  }',
     '  float ao = texture2D(tAO, vUv).r;',
     '  col *= mix(1.0, ao, uAOStr);',
@@ -1031,13 +1038,13 @@
     const qw = Math.max(2, w >> 2), qh = Math.max(2, h >> 2);
     [rtScene, rtAO, rtAO2, rtBright, rtBloomA, rtBloomB, rtDofA, rtDofB].forEach(function (r) { if (r) r.dispose(); });
     rtScene = mkRT(w, h, true);
-    rtAO = mkRT(hw, hh, false); rtAO2 = mkRT(hw, hh, false);
+    rtAO = mkRT(qw, qh, false); rtAO2 = mkRT(qw, qh, false);
     rtBright = mkRT(qw, qh, false); rtBloomA = mkRT(qw, qh, false); rtBloomB = mkRT(qw, qh, false);
     rtDofA = mkRT(qw, qh, false); rtDofB = mkRT(qw, qh, false);
 
     aoMat = pass(aoFrag(POST.q > 1 ? 8 : 4), {
       tDepth: { value: rtScene.depthTexture }, uProjInv: { value: new T3.Matrix4() }, uProj: { value: new T3.Matrix4() },
-      uTexel: { value: new T3.Vector2(1 / hw, 1 / hh) }, uRadius: { value: 0.55 }, uBias: { value: 0.035 }, uStr: { value: 0.85 }
+      uTexel: { value: new T3.Vector2(1 / qw, 1 / qh) }, uRadius: { value: 0.62 }, uBias: { value: 0.035 }, uStr: { value: 0.85 }
     });
     blurMat = pass(BLUR_FRAG, { tMap: { value: null }, uDir: { value: new T3.Vector2() } });
     brightMat = pass(BRIGHT_FRAG, { tColor: { value: rtScene.texture }, uThreshold: { value: 3.0 } });
@@ -1102,13 +1109,13 @@
     mbSm += (targetMB - mbSm) * 0.25;
     U.uMB.value = mbSm;
 
-    draw(aoMat, rtAO, post.w >> 1, post.h >> 1);
+    draw(aoMat, rtAO, post.w >> 2, post.h >> 2);
     blurMat.uniforms.tMap.value = rtAO.texture;
-    blurMat.uniforms.uDir.value.set(1 / (post.w >> 1), 0);
-    draw(blurMat, rtAO2, post.w >> 1, post.h >> 1);
+    blurMat.uniforms.uDir.value.set(1 / (post.w >> 2), 0);
+    draw(blurMat, rtAO2, post.w >> 2, post.h >> 2);
     blurMat.uniforms.tMap.value = rtAO2.texture;
-    blurMat.uniforms.uDir.value.set(0, 1 / (post.h >> 1));
-    draw(blurMat, rtAO, post.w >> 1, post.h >> 1);
+    blurMat.uniforms.uDir.value.set(0, 1 / (post.h >> 2));
+    draw(blurMat, rtAO, post.w >> 2, post.h >> 2);
 
     draw(brightMat, rtBright, post.w >> 2, post.h >> 2);
     blurMat.uniforms.tMap.value = rtBright.texture;
@@ -1140,7 +1147,7 @@
       POST.ao = low ? 0.55 : 1.0;
       POST.bloom = low ? 0.12 : 0.20;
       POST.dof = low ? 0.08 : 0.16;
-      POST.ssr = low ? 0.12 : 0.30;
+      POST.ssr = low ? 0.08 : 0.18;
       POST.fog = low ? 0.30 : 0.45;
       POST.q = low ? 1 : 2;
       if (post.ready) buildPost(post.w, post.h);
