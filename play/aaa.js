@@ -753,62 +753,414 @@
     });
   } catch (e) { console.warn('dress: ' + e.message); }
 
-  /* ================================================== POST: vignette + grade */
-  /* cheap screen-space pass: soft vignette + slight cool-shadow / warm-highlight
-     grade. Rendered as one full-screen quad after the scene, so no extra
-     render targets and no extra draw calls in the scene itself. */
-  let ovScene = null, ovCam = null, ovMat = null, ovRen = null;
+  /* ===================== PBR MATERIALS + ANISOTROPIC FILTERING */
   try {
-    ovScene = new T3.Scene();
-    ovCam = new T3.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    ovMat = new T3.ShaderMaterial({
-      transparent: true, depthTest: false, depthWrite: false,
-      uniforms: {
-        uStr: { value: 0.58 },
-        uTint: { value: new T3.Color(0x08131a) },
-        uWarm: { value: 0.035 }
-      },
-      vertexShader: [
-        'varying vec2 vUv;',
-        'void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }'
-      ].join('\n'),
-      fragmentShader: [
-        'varying vec2 vUv;',
-        'uniform float uStr; uniform vec3 uTint; uniform float uWarm;',
-        'void main(){',
-        '  vec2 p = vUv - 0.5;',
-        '  float d = length(p * vec2(1.06, 1.0)) * 1.42;',
-        '  float vig = smoothstep(0.34, 1.02, d) * uStr;',
-        '  float top = smoothstep(0.55, 1.0, vUv.y) * uWarm;',
-        '  vec3 col = mix(uTint, vec3(0.14, 0.10, 0.05), top);',
-        '  float a = clamp(vig + top * 0.5, 0.0, 0.85);',
-        '  gl_FragColor = vec4(col, a);',
-        '}'
-      ].join('\n')
-    });
-    const q = new T3.Mesh(new T3.PlaneGeometry(2, 2), ovMat);
-    q.frustumCulled = false;
-    ovScene.add(q);
-    ovRen = ren;
-  } catch (e) { console.warn('post: ' + e.message); }
+    const near = function (c, hex, tol) {
+      const r = (hex >> 16 & 255) / 255, g2 = (hex >> 8 & 255) / 255, b = (hex & 255) / 255;
+      return Math.abs(c.r - r) < tol && Math.abs(c.g - g2) < tol && Math.abs(c.b - b) < tol;
+    };
+    /* a soft procedural concrete normal map, reused by every matte surface */
+    const NC = cv(256, 256), nx2 = NC.getContext('2d');
+    const nimg = nx2.createImageData(256, 256);
+    const hgt = new Float32Array(256 * 256);
+    for (let i = 0; i < hgt.length; i++) hgt[i] = Math.random() * 0.55 + Math.sin(i * 0.07) * 0.22;
+    for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+      const h = function (xx, yy) { return hgt[((yy + 256) % 256) * 256 + ((xx + 256) % 256)]; };
+      const dx = (h(x + 1, y) - h(x - 1, y)) * 1.6, dy = (h(x, y + 1) - h(x, y - 1)) * 1.6;
+      const l = Math.sqrt(dx * dx + dy * dy + 1), o = (y * 256 + x) * 4;
+      nimg.data[o] = (-dx / l * 0.5 + 0.5) * 255;
+      nimg.data[o + 1] = (-dy / l * 0.5 + 0.5) * 255;
+      nimg.data[o + 2] = (1 / l * 0.5 + 0.5) * 255;
+      nimg.data[o + 3] = 255;
+    }
+    nx2.putImageData(nimg, 0, 0);
+    const concN = texFrom(NC, { srgb: false, aniso: 8, repeat: [3, 3] });
 
-  /* ============================================================== LOOP */
-  const rf = window.renderFrame;
-  let lastT = performance.now(), polT = 0;
-  window.renderFrame = function () {
-    const now = performance.now();
-    let dt = (now - lastT) / 1000; lastT = now;
-    if (!(dt > 0)) dt = 0.016;
-    if (dt > 0.1) dt = 0.1;
+    const seen = new Map();
+    const skipNames = { skyDress: 1, skyStruct: 1 };
+    let upgraded = 0;
+    scene.traverse(function (o) {
+      if (!o.isMesh || o.isSkinnedMesh) return;
+      let p = o.parent, skip = false;
+      while (p) { if (skipNames[p.name]) { skip = true; break; } p = p.parent; }
+      if (skip) return;
+      const list = Array.isArray(o.material) ? o.material : [o.material];
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i];
+        if (!m || !m.isMeshLambertMaterial || !m.color) continue;
+        if (seen.has(m)) { if (Array.isArray(o.material)) o.material[i] = seen.get(m); else o.material = seen.get(m); continue; }
+        let rough = 0.82, metal = 0.04, useN = false;
+        if (near(m.color, 0x1f5fb0, 0.06) || near(m.color, 0xe0a21c, 0.06)) { rough = 0.46; metal = 0.10; }        /* plastic seats */
+        else if (near(m.color, 0x6b737d, 0.05)) { rough = 0.94; metal = 0.02; useN = true; }                        /* concrete steps */
+        else if (near(m.color, 0xd5d9de, 0.04)) { rough = 0.58; metal = 0.20; }                                     /* painted steel */
+        else if (near(m.color, 0xc9ced4, 0.04)) { rough = 0.46; metal = 0.40; }                                     /* roof panels */
+        else if (near(m.color, 0x171b21, 0.03)) { rough = 0.62; metal = 0.28; }                                     /* dark trim */
+        const nm = new T3.MeshStandardMaterial({
+          color: m.color.clone(), roughness: rough, metalness: metal,
+          envMapIntensity: metal > 0.3 ? 0.95 : 0.5
+        });
+        if (useN) { nm.normalMap = concN; nm.normalScale = new T3.Vector2(0.55, 0.55); }
+        if (m.emissive) { nm.emissive = m.emissive.clone(); nm.emissiveIntensity = m.emissiveIntensity || 1; }
+        seen.set(m, nm); upgraded++;
+        if (Array.isArray(o.material)) o.material[i] = nm; else o.material = nm;
+      }
+    });
+    window.__pbrUpgraded = upgraded;
+
+    /* anisotropic filtering on every texture we own */
+    const maxA = Math.min(16, ren.capabilities.getMaxAnisotropy ? ren.capabilities.getMaxAnisotropy() : 8);
+    const seenTex = new Set();
+    scene.traverse(function (o) {
+      const list = Array.isArray(o.material) ? o.material : [o.material];
+      for (let i = 0; i < list.length; i++) {
+        const m = list[i]; if (!m) continue;
+        ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'].forEach(function (k) {
+          const t = m[k];
+          if (t && t.isTexture && !seenTex.has(t)) { seenTex.add(t); t.anisotropy = maxA; t.needsUpdate = true; }
+        });
+      }
+    });
+    window.__anisoMax = maxA;
+  } catch (e) { console.warn('pbr: ' + e.message); }
+  /* ============ POST PIPELINE: SSAO, bloom, DOF, motion blur, SSR, fog, ACES */
+  const POST = {
+    on: true, ao: 1.0, bloom: 0.20, dof: 0.16, mb: 1.0, fog: 0.45, ssr: 0.30,
+    exposure: 0.92, focus: 7.5, q: 2
+  };
+  window.SKY_POST = POST;
+  const VERT = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
+  const DEPTH_FN = [
+    'uniform sampler2D tDepth; uniform mat4 uProjInv;',
+    'vec3 viewPos(vec2 uv){',
+    '  float d = texture2D(tDepth, uv).x;',
+    '  vec4 c = vec4(uv*2.0-1.0, d*2.0-1.0, 1.0);',
+    '  vec4 v = uProjInv * c;',
+    '  return v.xyz / v.w;',
+    '}'
+  ].join('\n');
+
+  function aoFrag(samples) {
+    const body = [];
+    body.push('precision highp float; varying vec2 vUv;');
+    body.push(DEPTH_FN);
+    body.push('uniform mat4 uProj; uniform vec2 uTexel; uniform float uRadius, uBias, uStr;');
+    body.push('float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }');
+    body.push('void main(){');
+    body.push('  vec3 P = viewPos(vUv);');
+    body.push('  vec3 dx = viewPos(vUv + vec2(uTexel.x*2.0, 0.0)) - P;');
+    body.push('  vec3 dy = viewPos(vUv + vec2(0.0, uTexel.y*2.0)) - P;');
+    body.push('  vec3 N = normalize(cross(dx, dy));');
+    body.push('  if (N.z < 0.0) N = -N;');
+    body.push('  vec3 T = normalize(vec3(N.y, -N.x, 0.0) + vec3(0.0001));');
+    body.push('  vec3 B = cross(N, T);');
+    body.push('  float ang = hash(vUv * 512.0) * 6.2831;');
+    body.push('  float occ = 0.0;');
+    body.push('  for (int i = 0; i < ' + samples + '; i++) {');
+    body.push('    float fi = float(i);');
+    body.push('    float a = ang + fi * 2.39996;');
+    body.push('    float r = (0.35 + 0.65 * fract(fi * 0.618 + 0.17)) * uRadius;');
+    body.push('    vec3 sp = P + (T * cos(a) + B * sin(a)) * r + N * (r * 0.55);');
+    body.push('    vec4 cp = uProj * vec4(sp, 1.0);');
+    body.push('    if (cp.w <= 0.0) continue;');
+    body.push('    vec2 uv = cp.xy / cp.w * 0.5 + 0.5;');
+    body.push('    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) continue;');
+    body.push('    float sz = viewPos(uv).z;');
+    body.push('    float diff = sz - sp.z;');
+    body.push('    occ += step(uBias, diff) * clamp(1.0 - diff / (uRadius * 2.5), 0.0, 1.0);');
+    body.push('  }');
+    body.push('  float ao = 1.0 - (occ / ' + samples + '.0) * uStr;');
+    body.push('  gl_FragColor = vec4(vec3(clamp(ao, 0.0, 1.0)), 1.0);');
+    body.push('}');
+    return body.join('\n');
+  }
+
+  const BLUR_FRAG = [
+    'precision highp float; varying vec2 vUv;',
+    'uniform sampler2D tMap; uniform vec2 uDir;',
+    'void main(){',
+    '  vec3 s = texture2D(tMap, vUv).rgb * 0.227027;',
+    '  s += texture2D(tMap, vUv + uDir * 1.3846).rgb * 0.316216;',
+    '  s += texture2D(tMap, vUv - uDir * 1.3846).rgb * 0.316216;',
+    '  s += texture2D(tMap, vUv + uDir * 3.2308).rgb * 0.070270;',
+    '  s += texture2D(tMap, vUv - uDir * 3.2308).rgb * 0.070270;',
+    '  gl_FragColor = vec4(s, 1.0);',
+    '}'
+  ].join('\n');
+
+  const BRIGHT_FRAG = [
+    'precision highp float; varying vec2 vUv;',
+    'uniform sampler2D tColor; uniform float uThreshold;',
+    'void main(){',
+    '  vec3 c = texture2D(tColor, vUv).rgb;',
+    '  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));',
+    '  float k = max(0.0, l - uThreshold) / max(l, 0.0001);',
+    '  gl_FragColor = vec4(c * k, 1.0);',
+    '}'
+  ].join('\n');
+
+  const DOWN_FRAG = [
+    'precision highp float; varying vec2 vUv;',
+    'uniform sampler2D tColor; uniform vec2 uTexel;',
+    'void main(){',
+    '  vec3 s = texture2D(tColor, vUv + vec2(-uTexel.x, -uTexel.y)).rgb;',
+    '  s += texture2D(tColor, vUv + vec2(uTexel.x, -uTexel.y)).rgb;',
+    '  s += texture2D(tColor, vUv + vec2(-uTexel.x, uTexel.y)).rgb;',
+    '  s += texture2D(tColor, vUv + vec2(uTexel.x, uTexel.y)).rgb;',
+    '  gl_FragColor = vec4(s * 0.25, 1.0);',
+    '}'
+  ].join('\n');
+
+  const COMP_FRAG = [
+    'precision highp float; varying vec2 vUv;',
+    DEPTH_FN,
+    'uniform sampler2D tColor, tAO, tBloom, tDof;',
+    'uniform mat4 uProj, uViewInv;',
+    'uniform vec2 uTexel;',
+    'uniform float uNear, uFar, uExposure, uAOStr, uBloomStr, uDofStr, uFocus, uMB, uFogStr, uSSRStr, uVig, uFogDensity;',
+    'uniform vec3 uSunDir, uFogColor, uSunColor, uCamPos;',
+    'vec3 aces(vec3 x){ return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14), 0.0, 1.0); }',
+    'vec3 toSRGB(vec3 c){ return mix(c*12.92, 1.055*pow(max(c, vec3(0.0)), vec3(1.0/2.4))-0.055, step(0.0031308, c)); }',
+    'vec3 ssrRay(vec3 P, vec3 R){',
+    '  vec3 pos = P + R * 0.22;',
+    '  float stp = 0.30;',
+    '  for (int i = 0; i < 9; i++) {',
+    '    pos += R * stp; stp *= 1.38;',
+    '    vec4 cp = uProj * vec4(pos, 1.0);',
+    '    if (cp.w <= 0.0) break;',
+    '    vec2 uv = cp.xy / cp.w * 0.5 + 0.5;',
+    '    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;',
+    '    float sz = viewPos(uv).z;',
+    '    if (sz > pos.z + 0.05) {',
+    '      float fade = 1.0 - float(i) / 9.0;',
+    '      return texture2D(tColor, uv).rgb * fade;',
+    '    }',
+    '  }',
+    '  return vec3(0.0);',
+    '}',
+    'void main(){',
+    '  vec3 P = viewPos(vUv);',
+    '  float dist = -P.z;',
+    '  vec3 col = texture2D(tColor, vUv).rgb;',
+    '  vec3 dx = viewPos(vUv + vec2(uTexel.x * 2.0, 0.0)) - P;',
+    '  vec3 dy = viewPos(vUv + vec2(0.0, uTexel.y * 2.0)) - P;',
+    '  vec3 N = normalize(cross(dx, dy));',
+    '  if (N.y < 0.0) N = -N;',
+    '  if (uSSRStr > 0.001 && N.y > 0.55 && dist < 34.0) {',
+    '    vec3 V = normalize(-P);',
+    '    float fres = pow(1.0 - clamp(dot(V, N), 0.0, 1.0), 4.0);',
+    '    vec3 R = reflect(-V, N);',
+    '    col += ssrRay(P, R) * uSSRStr * clamp(fres * 3.2, 0.0, 1.0);',
+    '  }',
+    '  float ao = texture2D(tAO, vUv).r;',
+    '  col *= mix(1.0, ao, uAOStr);',
+    '  col += texture2D(tBloom, vUv).rgb * uBloomStr;',
+    '  if (uDofStr > 0.001) {',
+    '    float coc = smoothstep(uFocus * 1.5, uFocus * 5.0, dist);',
+    '    col = mix(col, texture2D(tDof, vUv).rgb, coc * uDofStr);',
+    '  }',
+    '  if (uMB > 0.0005) {',
+    '    vec2 d = (vUv - 0.5) * uMB;',
+    '    vec3 a = col;',
+    '    a += texture2D(tColor, vUv - d * 0.4).rgb;',
+    '    a += texture2D(tColor, vUv - d * 0.75).rgb;',
+    '    a += texture2D(tColor, vUv - d * 1.1).rgb;',
+    '    col = a * 0.25;',
+    '  }',
+    '  if (uFogStr > 0.001) {',
+    '    vec3 wp = (uViewInv * vec4(P, 1.0)).xyz;',
+    '    float dens = uFogDensity * exp(-max(0.0, wp.y) * 0.10);',
+    '    float f = 1.0 - exp(-dist * dens);',
+    '    vec3 vd = normalize(wp - uCamPos);',
+    '    float sun = pow(max(dot(vd, uSunDir), 0.0), 6.0);',
+    '    vec3 fc = uFogColor + uSunColor * sun * 0.55;',
+    '    col = mix(col, fc, clamp(f, 0.0, 0.34) * uFogStr);',
+    '  }',
+    '  col *= uExposure;',
+    '  col = aces(col);',
+    '  float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));',
+    '  col = mix(vec3(lum), col, 1.08);',
+    '  col = clamp(col, 0.0, 1.0);',
+    '  float v = length((vUv - 0.5) * vec2(1.06, 1.0)) * 1.42;',
+    '  col *= 1.0 - smoothstep(0.34, 1.02, v) * uVig;',
+    '  gl_FragColor = vec4(toSRGB(col), 1.0);',
+    '}'
+  ].join('\n');
+
+  const post = { ready: false, pending: false, w: 0, h: 0, internal: false };
+  let rtScene = null, rtAO = null, rtAO2 = null, rtBright = null, rtBloomA = null, rtBloomB = null, rtDofA = null, rtDofB = null;
+  let aoMat = null, blurMat = null, brightMat = null, downMat = null, compMat = null;
+  const quadScene = new T3.Scene();
+  const quadCam = new T3.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quadMesh = new T3.Mesh(new T3.PlaneGeometry(2, 2), new T3.MeshBasicMaterial());
+  quadMesh.frustumCulled = false; quadScene.add(quadMesh);
+
+  function rtType() {
     try {
-      ballPolish(dt);
-      stepParticles(dt);
-      polT += dt;
-      if (polT > 2.5) { polT = 0; polishCharacters(); }
-    } catch (e) { /* never break the frame */ }
-    return rf.apply(this, arguments);
+      if (ren.capabilities.isWebGL2 || ren.extensions.get('OES_texture_half_float')) return T3.HalfFloatType;
+    } catch (e) { }
+    return T3.UnsignedByteType;
+  }
+  function mkRT(w, h, depth) {
+    const o = { minFilter: T3.LinearFilter, magFilter: T3.LinearFilter, format: T3.RGBAFormat, type: rtType(), depthBuffer: !!depth, stencilBuffer: false };
+    if (depth) o.samples = 4;
+    const rt = new T3.WebGLRenderTarget(Math.max(2, w | 0), Math.max(2, h | 0), o);
+    rt.texture.generateMipmaps = false;
+    if (depth) {
+      const dt = new T3.DepthTexture(Math.max(2, w | 0), Math.max(2, h | 0));
+      dt.type = T3.UnsignedIntType;
+      rt.depthTexture = dt;
+    }
+    return rt;
+  }
+  function pass(frag, uniforms) {
+    return new T3.ShaderMaterial({ vertexShader: VERT, fragmentShader: frag, uniforms: uniforms, depthTest: false, depthWrite: false });
+  }
+  function draw(mat, target, w, h) {
+    quadMesh.material = mat;
+    post.internal = true;
+    ren.setRenderTarget(target || null);
+    if (target) ren.setViewport(0, 0, w, h);
+    else ren.setViewport(0, 0, post.w, post.h);
+    ren.render(quadScene, quadCam);
+    post.internal = false;
+  }
+
+  function buildPost(w, h) {
+    post.w = w; post.h = h;
+    const hw = Math.max(2, w >> 1), hh = Math.max(2, h >> 1);
+    const qw = Math.max(2, w >> 2), qh = Math.max(2, h >> 2);
+    [rtScene, rtAO, rtAO2, rtBright, rtBloomA, rtBloomB, rtDofA, rtDofB].forEach(function (r) { if (r) r.dispose(); });
+    rtScene = mkRT(w, h, true);
+    rtAO = mkRT(hw, hh, false); rtAO2 = mkRT(hw, hh, false);
+    rtBright = mkRT(qw, qh, false); rtBloomA = mkRT(qw, qh, false); rtBloomB = mkRT(qw, qh, false);
+    rtDofA = mkRT(qw, qh, false); rtDofB = mkRT(qw, qh, false);
+
+    aoMat = pass(aoFrag(POST.q > 1 ? 8 : 4), {
+      tDepth: { value: rtScene.depthTexture }, uProjInv: { value: new T3.Matrix4() }, uProj: { value: new T3.Matrix4() },
+      uTexel: { value: new T3.Vector2(1 / hw, 1 / hh) }, uRadius: { value: 0.55 }, uBias: { value: 0.035 }, uStr: { value: 0.85 }
+    });
+    blurMat = pass(BLUR_FRAG, { tMap: { value: null }, uDir: { value: new T3.Vector2() } });
+    brightMat = pass(BRIGHT_FRAG, { tColor: { value: rtScene.texture }, uThreshold: { value: 3.0 } });
+    downMat = pass(DOWN_FRAG, { tColor: { value: rtScene.texture }, uTexel: { value: new T3.Vector2(1 / w, 1 / h) } });
+    compMat = pass(COMP_FRAG, {
+      tColor: { value: rtScene.texture }, tDepth: { value: rtScene.depthTexture },
+      tAO: { value: rtAO.texture }, tBloom: { value: rtBloomB.texture }, tDof: { value: rtDofA.texture },
+      uProjInv: { value: new T3.Matrix4() }, uProj: { value: new T3.Matrix4() }, uViewInv: { value: new T3.Matrix4() },
+      uTexel: { value: new T3.Vector2(1 / w, 1 / h) },
+      uNear: { value: 0.2 }, uFar: { value: 90 }, uExposure: { value: POST.exposure },
+      uAOStr: { value: POST.ao }, uBloomStr: { value: POST.bloom }, uDofStr: { value: POST.dof },
+      uFocus: { value: POST.focus }, uMB: { value: 0 }, uFogStr: { value: POST.fog }, uSSRStr: { value: POST.ssr },
+      uVig: { value: 0.55 }, uFogDensity: { value: 0.0025 },
+      uSunDir: { value: new T3.Vector3(0.6, 0.5, 0.05).normalize() },
+      uFogColor: { value: new T3.Color(0x9fb6c9) },
+      uSunColor: { value: new T3.Color(0xffe0b0) },
+      uCamPos: { value: new T3.Vector3() }
+    });
+    post.ready = true;
+    window.__postReady = true;
+  }
+
+  /* render the world into our own target instead of straight to the canvas */
+  const origRender = ren.render.bind(ren);
+  ren.render = function (sc, camera, target) {
+    if (post.ready && POST.on && !post.internal && sc === scene && camera === cam) {
+      post.internal = true;
+      ren.setRenderTarget(rtScene);
+      ren.setViewport(0, 0, post.w, post.h);
+      origRender(sc, camera);
+      ren.setRenderTarget(null);
+      post.internal = false;
+      post.pending = true;
+      return;
+    }
+    return origRender(sc, camera, target);
   };
 
+  ren.toneMapping = T3.NoToneMapping;
+  let mbSm = 0;
+  function runPost(dt) {
+    if (!post.ready) return;
+    const sz = ren.getDrawingBufferSize(new T3.Vector2());
+    if ((sz.x | 0) !== post.w || (sz.y | 0) !== post.h) buildPost(sz.x | 0, sz.y | 0);
+    const U = compMat.uniforms;
+    aoMat.uniforms.uProjInv.value.copy(cam.projectionMatrixInverse);
+    aoMat.uniforms.uProj.value.copy(cam.projectionMatrix);
+    U.uProjInv.value.copy(cam.projectionMatrixInverse);
+    U.uProj.value.copy(cam.projectionMatrix);
+    U.uViewInv.value.copy(cam.matrixWorld);
+    U.uCamPos.value.setFromMatrixPosition(cam.matrixWorld);
+    U.uNear.value = cam.near; U.uFar.value = cam.far;
+    U.uExposure.value = POST.exposure;
+    U.uAOStr.value = POST.ao; U.uBloomStr.value = POST.bloom;
+    U.uDofStr.value = POST.dof; U.uFogStr.value = POST.fog; U.uSSRStr.value = POST.ssr;
+    U.uFocus.value = POST.focus;
+
+    /* motion blur only while the camera actually moves */
+    const camSpeed = window.__camSpeed || 0;
+    const over = Math.max(0, camSpeed - 0.55);
+    const targetMB = Math.min(0.014, over * 0.030) * POST.mb;
+    mbSm += (targetMB - mbSm) * 0.25;
+    U.uMB.value = mbSm;
+
+    draw(aoMat, rtAO, post.w >> 1, post.h >> 1);
+    blurMat.uniforms.tMap.value = rtAO.texture;
+    blurMat.uniforms.uDir.value.set(1 / (post.w >> 1), 0);
+    draw(blurMat, rtAO2, post.w >> 1, post.h >> 1);
+    blurMat.uniforms.tMap.value = rtAO2.texture;
+    blurMat.uniforms.uDir.value.set(0, 1 / (post.h >> 1));
+    draw(blurMat, rtAO, post.w >> 1, post.h >> 1);
+
+    draw(brightMat, rtBright, post.w >> 2, post.h >> 2);
+    blurMat.uniforms.tMap.value = rtBright.texture;
+    blurMat.uniforms.uDir.value.set(1 / (post.w >> 2), 0);
+    draw(blurMat, rtBloomA, post.w >> 2, post.h >> 2);
+    blurMat.uniforms.tMap.value = rtBloomA.texture;
+    blurMat.uniforms.uDir.value.set(0, 1 / (post.h >> 2));
+    draw(blurMat, rtBloomB, post.w >> 2, post.h >> 2);
+
+    draw(downMat, rtDofA, post.w >> 2, post.h >> 2);
+    blurMat.uniforms.tMap.value = rtDofA.texture;
+    blurMat.uniforms.uDir.value.set(1.6 / (post.w >> 2), 0);
+    draw(blurMat, rtDofB, post.w >> 2, post.h >> 2);
+    blurMat.uniforms.tMap.value = rtDofB.texture;
+    blurMat.uniforms.uDir.value.set(0, 1.6 / (post.h >> 2));
+    draw(blurMat, rtDofA, post.w >> 2, post.h >> 2);
+
+    draw(compMat, null, 0, 0);
+    ren.setRenderTarget(null);
+  }
+  buildPost(ren.getDrawingBufferSize(new T3.Vector2()).x | 0 || 2, ren.getDrawingBufferSize(new T3.Vector2()).y | 0 || 2);
+
+  /* low preset lightens the post chain (AO / bloom / DOF / SSR stay on, just cheaper) */
+  const _sp = window.setSkyPerf;
+  window.setSkyPerf = function (m) {
+    const r = _sp ? _sp.apply(this, arguments) : null;
+    try {
+      const low = String(m).toLowerCase() === 'low';
+      POST.ao = low ? 0.55 : 1.0;
+      POST.bloom = low ? 0.12 : 0.20;
+      POST.dof = low ? 0.08 : 0.16;
+      POST.ssr = low ? 0.12 : 0.30;
+      POST.fog = low ? 0.30 : 0.45;
+      POST.q = low ? 1 : 2;
+      if (post.ready) buildPost(post.w, post.h);
+    } catch (e) { }
+    return r;
+  };
+
+  /* camera speed drives the motion-blur strength */
+  let lastCamPos = new T3.Vector3(), lastCamQ = new T3.Quaternion();
+  function camSpeedTick(dt) {
+    try {
+      if (!dt || dt <= 0) return;
+      const p = new T3.Vector3().setFromMatrixPosition(cam.matrixWorld);
+      const q = cam.matrixWorld.clone();
+      const dp = p.distanceTo(lastCamPos) / dt;
+      const ang = 2 * Math.acos(Math.min(1, Math.abs(cam.quaternion.dot(lastCamQ))));
+      lastCamPos.copy(p); lastCamQ.copy(cam.quaternion);
+      window.__camSpeed = dp * 0.35 + ang * 6.0;
+    } catch (e) { }
+  }
   /* animate the LED strip, and push the floodlight glow in night mode */
   let ledT = 0, modeT = 0;
   function dressTick(dt) {
@@ -832,20 +1184,15 @@
   /* draw the post quad after the game's own render each frame */
   const rfPost = window.renderFrame;
   window.renderFrame = function () {
+    let dt2 = 0;
     try {
-      const dt2 = Math.min(0.05, (performance.now() - (window.__dressLast || performance.now())) / 1000);
+      dt2 = Math.min(0.05, (performance.now() - (window.__dressLast || performance.now())) / 1000);
       window.__dressLast = performance.now();
       dressTick(dt2);
+      camSpeedTick(dt2);
     } catch (e) { }
     const out = rfPost.apply(this, arguments);
-    if (ovScene && ovRen) {
-      try {
-        const ac = ovRen.autoClear;
-        ovRen.autoClear = false;
-        ovRen.render(ovScene, ovCam);
-        ovRen.autoClear = ac;
-      } catch (e) { /* never break the frame */ }
-    }
+    try { if (post.pending) { post.pending = false; runPost(dt2); } } catch (e) { }
     return out;
   };
 
